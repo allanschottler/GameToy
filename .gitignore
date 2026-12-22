@@ -1,0 +1,5 @@
+/local/
+*.gb
+*.gbc
+*_rom.png
+__pycache__/

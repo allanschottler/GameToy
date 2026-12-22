@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "version": "1.0.0",
+  "name": "GameToy ROM Loader",
+  "description": "Load a local Game Boy ROM or ROM PNG into a ShaderToy channel.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "gametoy-rom-loader@local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.shadertoy.com/view/*",
+        "*://*.shadertoy.com/new"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "js": ["inject.js"]
+    }
+  ]
+}
