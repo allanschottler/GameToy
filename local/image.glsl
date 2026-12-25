@@ -59,7 +59,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
             if(py < 0.33){
                 // Row 34: VWLOG (cols 0-511, shows VRAM write entries as colored dots)
                 int ax = clamp(int(px * 512.0), 0, 511);
-                fragColor = texelFetch(iChannel1, ivec2(ax, 34), 0);
+                uvec2 entry = readWrite(iChannel1, ax);
+                fragColor = pk4(entry.x&255u,(entry.x>>8u)&255u,entry.y,entry.x>>16u);
                 return;
             }
             if(py < 0.36){

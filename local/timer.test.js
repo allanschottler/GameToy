@@ -65,7 +65,7 @@ void main(){
       gl.uniform1ui(pendingLocation, pending);
       for (let control = 0; control < 8; control += 1) {
         gl.uniform1ui(controlLocation, control);
-        for (const cycles of [0, 1, 4, 8, 12, 16, 20, 24, 64]) {
+        for (const cycles of [0, 1, 3, 4, 5, 8, 12, 16, 20, 24, 64, 256, 1024]) {
           gl.uniform1ui(cycleLocation, cycles);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
           gl.readPixels(0, 0, 256, 256, gl.RGBA, gl.UNSIGNED_BYTE, pixels);

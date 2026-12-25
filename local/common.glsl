@@ -30,7 +30,8 @@
 // WRAM: rows 2..33, cols 0..255  (32 rows * 256 cols * 4 bytes = 32KB)
 #define WRAM_ROW0 2
 // Serialized CPU write log: row 34, cols 0..N-1
-// (1 entry per pixel: 18-bit encoded key, value, count at col MAX_WRITES)
+// Two encoded entries per float pixel, two components each.
+// Count remains at col MAX_WRITES.
 #define VWLOG_ROW 34
 // Per-scanline PPU registers captured while each visible line is drawn (x = LY 0..143)
 //   row 35: LCDC,SCX,SCY,WX   row 36: WY,window_line,valid,unused
@@ -65,9 +66,13 @@ uint gCapLCDC,gCapSCX,gCapSCY,gCapWX,gCapWY,gCapWin;
 // Write log: 512 entries to hold the full VBlank handler's stack + WRAM writes
 // (~300 writes in 6000 cycles). WRAM[0xCEEA]=0 at 0x01CB must land in the log.
 #define MAX_WRITES 512
+#define WLOG_PIXELS ((MAX_WRITES+1)/2)
 int  gWCnt;
 uint gWAddr[MAX_WRITES];
 uint gWVal[MAX_WRITES];
+uint gReadCache[32];
+uint gReadCacheValid;
+uint gWrittenPages;
 // VRAM writes use the main write log with key prefix 0x20000+physical_offset
 // (no separate arrays -- avoids allocating large per-pixel arrays in all passes)
 #define VRAM_KEY_BASE 0x20000u
@@ -82,6 +87,23 @@ vec4 pk4(uint a,uint b,uint c,uint d){
     return vec4(float(a&255u),float(b&255u),float(c&255u),float(d&255u))/255.0;
 }
 uint sp0(sampler2D ch, int x) { return byt(texelFetch(ch,ivec2(x,0),0),0u); }
+// Split 26 bits into chunks using ten mantissa bits and three exponent bits.
+// Both floats are exactly half-precision representable, with no NaNs/subnormals.
+vec2 packWrite(uint addr, uint value){
+    uint entry=addr|(value<<18u);
+    uvec2 chunks=uvec2(entry&8191u,entry>>13u);
+    return uintBitsToFloat(uvec2(0x3F800000u)+(chunks<<13u));
+}
+uint unpackWrite(vec2 pair){
+    if(pair.x==0.0) return 0u;
+    uvec2 chunks=(floatBitsToUint(pair)-uvec2(0x3F800000u))>>13u;
+    return chunks.x|(chunks.y<<13u);
+}
+uvec2 readWrite(highp sampler2D channel, int index){
+    vec4 pixel=texelFetch(channel,ivec2(index>>1,VWLOG_ROW),0);
+    uint entry=unpackWrite((index&1)==0?pixel.rg:pixel.ba);
+    return uvec2(entry&0x3FFFFu,entry>>18u);
+}
 
 // ── Flag helpers ──────────────────────────────────────────────────────────────
 bool fZ(){return(gF&0x80u)!=0u;} bool fN(){return(gF&0x40u)!=0u;}
@@ -213,14 +235,31 @@ ivec2 vramPx(uint addr){
 uint vramCh(uint addr){return addr&3u;}
 
 // ── Write log ─────────────────────────────────────────────────────────────────
+// The count pixel's spare pair holds 26 conservative page-coverage bits.
+uint writePageBit(uint addr){return 1u<<(((addr>>8u)^(addr>>9u))%26u);}
+uint readCacheSlot(uint addr){return(addr^(addr>>8u))&31u;}
+void cacheLogValue(uint addr,uint val){
+    uint slot=readCacheSlot(addr);
+    gReadCache[slot]=addr|(val<<18u);
+    gReadCacheValid|=1u<<slot;
+}
 void wlog(uint addr,uint val){
     if(gWCnt<MAX_WRITES){gWAddr[gWCnt]=addr;gWVal[gWCnt]=val;gWCnt++;}
     // Priority slots (never dropped even when log is full):
     // Slot MAX-1: WRAM[0xCEEA] = VBlank sync flag (unblocks HALT at 0x0333)
     // Slot MAX-2: HRAM[0xFF9D] = VBlank frame counter (drives game state machine)
     //             written by handler first line: INC [0xFF9D] at 0x0183
-    else if(addr==0x10EEAu){gWAddr[uint(MAX_WRITES)-1u]=addr;gWVal[uint(MAX_WRITES)-1u]=val;}
-    else if(addr==0xFF9Du) {gWAddr[uint(MAX_WRITES)-2u]=addr;gWVal[uint(MAX_WRITES)-2u]=val;}
+    else if(addr==0x10EEAu){
+        gReadCacheValid&=~(1u<<readCacheSlot(gWAddr[MAX_WRITES-1]));
+        gWAddr[MAX_WRITES-1]=addr;gWVal[MAX_WRITES-1]=val;
+    }
+    else if(addr==0xFF9Du){
+        gReadCacheValid&=~(1u<<readCacheSlot(gWAddr[MAX_WRITES-2]));
+        gWAddr[MAX_WRITES-2]=addr;gWVal[MAX_WRITES-2]=val;
+    }
+    else return;
+    gWrittenPages|=writePageBit(addr);
+    cacheLogValue(addr,val);
 }
 void vwlog(uint phys_off,uint val){ wlog(VRAM_KEY_BASE+phys_off,val); }
 
@@ -370,16 +409,37 @@ uint timerPeriod(){
     return frequency==0u?1024u:frequency==1u?16u:frequency==2u?64u:256u;
 }
 void stepTimer(uint cyc){
-    // Between falling edges, only DIV changes. Pending reloads still tick
-    // cycle-by-cycle so their four-cycle delay and IRQ timing stay unchanged.
-    if(gTOF==0u){
-        uint period=timerPeriod();
-        if((gTAC&4u)==0u||cyc<period-(gDIV&(period-1u))){
+    uint period=timerPeriod();
+    if(gTOF==0u&&((gTAC&4u)==0u||cyc<period-(gDIV&(period-1u)))){
+        gDIV=(gDIV+cyc)&0xFFFFu;
+        return;
+    }
+    while(cyc>0u){
+        if(gTOF!=0u){
+            // The reload cycle suppresses a simultaneous falling edge.
+            uint delay=gTOFC<4u?4u-gTOFC:1u;
+            uint advance=min(cyc,delay);
+            gDIV=(gDIV+advance)&0xFFFFu;
+            gTOFC+=advance;
+            cyc-=advance;
+            if(gTOFC>=4u){
+                gTIMA=gTMA;gIF|=4u;gTOF=0u;gTOFC=0u;
+            }
+            continue;
+        }
+        if((gTAC&4u)==0u){
             gDIV=(gDIV+cyc)&0xFFFFu;
             return;
         }
+        uint nextEdge=period-(gDIV&(period-1u));
+        uint advance=min(cyc,nextEdge);
+        gDIV=(gDIV+advance)&0xFFFFu;
+        cyc-=advance;
+        if(advance==nextEdge){
+            gTIMA=(gTIMA+1u)&255u;
+            if(gTIMA==0u){gTOF=1u;gTOFC=0u;}
+        }
     }
-    for(uint i=0u;i<cyc;i++) timerTick();
 }
 
 // ── OAM DMA step ─────────────────────────────────────────────────────────────

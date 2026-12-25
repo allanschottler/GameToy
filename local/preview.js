@@ -101,7 +101,7 @@ precision highp int;
 uniform vec3 iResolution;
 uniform int iFrame;
 uniform float iTime;
-${channels.map((channel) => `uniform sampler2D iChannel${channel};`).join("\n")}
+${channels.map((channel) => `uniform highp sampler2D iChannel${channel};`).join("\n")}
 out vec4 fragOutput;
 ${common}
 ${body}
@@ -110,7 +110,7 @@ void main() {
 }`;
 }
 
-function makeTexture(width, height, data = null) {
+function makeTexture(width, height, data = null, internalFormat = gl.RGBA8) {
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -120,12 +120,12 @@ function makeTexture(width, height, data = null) {
   gl.texImage2D(
     gl.TEXTURE_2D,
     0,
-    gl.RGBA8,
+    internalFormat,
     width,
     height,
     0,
     gl.RGBA,
-    gl.UNSIGNED_BYTE,
+    internalFormat === gl.RGBA32F ? gl.FLOAT : gl.UNSIGNED_BYTE,
     data,
   );
   return texture;
@@ -138,10 +138,10 @@ function destroyTexturePair(pair) {
   }
 }
 
-function makeTexturePair(width, height) {
+function makeTexturePair(width, height, internalFormat = gl.RGBA8) {
   const targets = [];
   for (let index = 0; index < 2; index += 1) {
-    const texture = makeTexture(width, height);
+    const texture = makeTexture(width, height, null, internalFormat);
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(
@@ -161,8 +161,11 @@ function makeTexturePair(width, height) {
 }
 
 function createRenderBuffers() {
+  if (!gl.getExtension("EXT_color_buffer_float")) {
+    throw new Error("GameToy requires EXT_color_buffer_float for ShaderToy-compatible 32-bit buffers.");
+  }
   return {
-    a: makeTexturePair(...BUFFER_SIZES.a),
+    a: makeTexturePair(...BUFFER_SIZES.a, gl.RGBA32F),
     b: makeTexturePair(...BUFFER_SIZES.b),
     c: makeTexturePair(...BUFFER_SIZES.c),
   };
@@ -220,7 +223,7 @@ function collectGpuTimings() {
   }
 }
 
-function draw(program, width, height, framebuffer, channels, label) {
+function draw(program, width, height, framebuffer, channels, label, emulationFrame = frame) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, width, height);
   gl.useProgram(program);
@@ -232,10 +235,10 @@ function draw(program, width, height, framebuffer, channels, label) {
   gl.uniform1i(gl.getUniformLocation(program, "iChannel2"), 2);
   gl.uniform1i(gl.getUniformLocation(program, "iChannel3"), 3);
   gl.uniform3f(gl.getUniformLocation(program, "iResolution"), width, height, 1);
-  gl.uniform1i(gl.getUniformLocation(program, "iFrame"), frame);
-  gl.uniform1f(gl.getUniformLocation(program, "iTime"), frame / 60);
+  gl.uniform1i(gl.getUniformLocation(program, "iFrame"), emulationFrame);
+  gl.uniform1f(gl.getUniformLocation(program, "iTime"), emulationFrame / 60);
   let query = null;
-  if (gpuTimer && frame >= 20 && frame % 10 === 0 && gpuQueries.length < 16) {
+  if (gpuTimer && emulationFrame >= 20 && emulationFrame % 10 === 0 && gpuQueries.length < 16) {
     query = gl.createQuery();
     if (!query) throw new Error(`Could not create GPU timing query for ${label}`);
     gl.beginQuery(gpuTimer.TIME_ELAPSED_EXT, query);
@@ -296,18 +299,19 @@ function renderPasses() {
 
 function readProgramCounter() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, target(buffers.a).framebuffer);
-  const pixel = new Uint8Array(4);
-  gl.readPixels(2, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  const pixel = new Float32Array(4);
+  gl.readPixels(2, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  return ((pixel[3] << 8) | pixel[2]).toString(16).toUpperCase().padStart(4, "0");
+  return ((Math.round(pixel[3] * 255) << 8) | Math.round(pixel[2] * 255))
+    .toString(16).toUpperCase().padStart(4, "0");
 }
 
 function readStateByte(statePixel, channel) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, target(buffers.a).framebuffer);
-  const pixel = new Uint8Array(4);
-  gl.readPixels(statePixel, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  const pixel = new Float32Array(4);
+  gl.readPixels(statePixel, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  return pixel[channel];
+  return Math.round(pixel[channel] * 255);
 }
 
 function renderOnce() {
@@ -400,7 +404,7 @@ function replaceRomTexture(loaded) {
   }
 }
 
-async function loadPrograms() {
+async function loadPrograms(baseURL = "./") {
   const names = [
     "common.glsl",
     "buf_a.glsl",
@@ -410,7 +414,7 @@ async function loadPrograms() {
   ];
   const [common, a, b, c, image] = await Promise.all(
     names.map(async (name) => {
-      const response = await fetch(name);
+      const response = await fetch(new URL(name, new URL(baseURL, location.href)));
       if (!response.ok) throw new Error(`Could not load ${name}: HTTP ${response.status}`);
       return response.text();
     }),
@@ -487,3 +491,5 @@ try {
   updateButtonLabels();
   fail(error);
 }
+
+export { gl, loadPrograms, makeTexturePair, destroyTexturePair, draw, target, loadImageRom };

@@ -33,7 +33,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     uint base_off = pix_idx << 2u; // first of 4 bytes this pixel owns
 
     // Read the serialized CPU write log from Buffer A row VWLOG_ROW.
-    // Entries are encoded keys; only VRAM_KEY_BASE+physical_offset belongs here.
+    // Two encoded entries per pixel; only VRAM physical keys belong here.
 
     vec4 cur = texelFetch(iChannel1, pos, 0);
     bool changed = false;
@@ -42,15 +42,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     // Using a NON-CONSTANT loop bound prevents GPU driver from unrolling all
     // MAX_WRITES iterations (which caused WebGL crashes in earlier builds).
     vec4 cnt_px = texelFetch(iChannel0, ivec2(MAX_WRITES, 34), 0);
+    if((unpackWrite(cnt_px.ba)&writePageBit(VRAM_KEY_BASE+base_off))==0u){
+        if(iFrame==0) fragColor=vec4(0.0);
+        return;
+    }
     int wcnt = int(cnt_px.r * 255.0 + 0.5) | (int(cnt_px.g * 255.0 + 0.5) << 8);
 
     for(int i = 0; i < wcnt; i++){
-        vec4 log = texelFetch(iChannel0, ivec2(i, 34), 0);
-        uint addr = uint(log.r * 255.0 + 0.5) | (uint(log.g * 255.0 + 0.5) << 8u) |
-            (uint(log.a * 255.0 + 0.5) << 16u);
+        uvec2 log = readWrite(iChannel0, i);
+        uint addr = log.x;
         if(addr < VRAM_KEY_BASE || addr >= VRAM_KEY_BASE + 0x4000u) continue;
         uint vram_off = addr - VRAM_KEY_BASE;
-        uint val      = uint(log.b * 255.0 + 0.5);
+        uint val      = log.y;
         uint w_pix    = vram_off >> 2u;
         uint w_chan    = vram_off & 3u;
         if(w_pix == pix_idx){

@@ -83,14 +83,36 @@ The shader sources and WebGL2 preview are in `local/`. Run
 open `http://127.0.0.1:8000/?rom=your_rom.png`. The ROM picker can switch ROMs
 after startup.
 
-When copying the shaders to ShaderToy, update Common, Buffer A, and Buffer B
-together: Buffer A serializes a shared write log, and Buffer B decodes its
-bank-adjusted VRAM entries. Memory pixels apply the previous log while CPU
-reads overlay it, avoiding CPU execution for every memory pixel. Channel-dependent
-helpers belong in Buffer A, not Common.
+When copying the shaders to ShaderToy, update **Common, Buffer A, Buffer B,
+and Image together**, then restart the shader. Buffer A serializes a shared
+write log, and Buffer B decodes its bank-adjusted VRAM entries. Memory pixels
+apply the previous log while CPU reads overlay it, avoiding CPU execution for
+every memory pixel.
 
-The timer advances DIV directly when the timer is disabled or no falling edge
-can occur. Falling edges and pending overflow reloads retain per-cycle stepping.
+The log packs two entries per RGBA float pixel, reducing CPU-running pixels
+from 849 to **593** per step without reducing the 512-entry capacity or changing
+write order. Each entry uses two half-precision-exact, finite floats to preserve
+its 18-bit physical-memory key and byte value even with low-precision samplers.
+The local preview requires `EXT_color_buffer_float` and stores Buffer A as
+RGBA32F; byte-oriented buffers remain RGBA8. Shared sampling helpers take explicit
+samplers, so Common still compiles without channel uniforms.
+
+CPU reads memoize journal lookups in a 32-entry direct-mapped cache, including
+misses. Accepted writes update it; priority-slot replacement invalidates the
+displaced key. The cache resets for every CPU slice and does not change write
+order, overflow policy, or the cycle budget. This avoids repeated journal scans
+for code executing from RAM as well as ordinary memory reads.
+
+The count pixel's unused components encode a conservative 26-bit hashed-page
+mask. CPU reads and memory/VRAM pixels skip a journal only when that mask proves
+the page was not written. Hash collisions merely cause an extra scan; they never
+change lookup results. This avoids repeatedly scanning hundreds of stack and
+checksum writes for unrelated, read-only RAM tables. Displaced priority entries
+can leave extra coverage bits, so the mask remains conservative.
+
+The timer advances directly between falling edges and four-cycle overflow
+reload deadlines, rather than ticking every cycle. Reloads still suppress a
+simultaneous falling edge, preserving interrupt timing.
 To check all DIV values, timer frequencies, and overflow-delay boundaries,
 run `await (await import("./timer.test.js")).runTimerTests()` in the preview
 page's browser console.
@@ -99,6 +121,37 @@ HALT periods are batched only up to the next timer or PPU boundary, aligned to
 the original four-cycle idle steps. Active DMA, pending timer reloads, and
 mode-3 capture of the current scanline keep four-cycle stepping. Check these
 boundaries with `await (await import("./halt.test.js")).runHaltTests()`.
+
+For packing and multi-ROM regression tests, start
+`python3 local/preview_server.py --baseline c2b5016` and open a paused preview
+with `?rom=your_rom.png&frames=0`. In its browser console, run:
+
+```js
+await (await import("./packing.test.js")).runPackingTests();
+await (await import("./cache.test.js")).runCacheTests();
+await (await import("./regression.test.js")).runRegressionTests();
+```
+
+The packing test checks all 512 entries, every byte value, 18-bit keys, and
+odd-count padding through an intentionally low-precision sampler. The cache
+test checks hits, misses, cache/page hash collisions, accepted and dropped writes, and
+priority-slot eviction against uncached journal reads. Regression
+tests compare exact CPU state, WRAM, HRAM/OAM, palettes, scanline captures,
+ordered decoded journals, VRAM, and framebuffer pixels at frames
+1, 2, 3, 5, 10, 20, 50, 100, and 200. Baseline and candidate run sequentially
+with GPU completion fences between steps, retaining the full 15,000-cycle
+budget. Supply `roms` and `checkpoints` to `runRegressionTests` to customize the
+comparison. Its defaults require converted CGB-acid2, Blargg CPU 01_special,
+CPU 02_interrupts, CPU 03_op_sp_hl, the combined CPU instruction suite, and
+instruction-timing ROM PNGs in `local/` and
+`local/test_roms/`; ROMs are not distributed with this repository.
+Matching a baseline is a regression check, not proof that a ROM passes its
+hardware-accuracy tests.
+The default checkpoints cover startup and early execution, not the entire
+instruction suite. For CPU-heavy performance checks, run
+`test_roms/blargg_cpu_instrs_all.png` through its later tests, and wait for
+standalone `test_roms/blargg_cpu_instrs_03_op_sp_hl.png` to report `Passed`.
+Do not judge sustained performance from the first 100 or 200 steps alone.
 
 Add `&profile=1` to the preview URL for asynchronous, per-pass GPU timings.
 These exclude the preview's 20 FPS scheduling cap and CPU readbacks. The

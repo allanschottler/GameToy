@@ -9,31 +9,47 @@
 #define CPU_CYCLES_PER_FRAME 15000
 
 // Check the current and previous write logs; return 0xFFFF if not found.
-uint wlogRead(uint addr){
-    for(int i=gWCnt-1;i>=0;i--) if(gWAddr[i]==addr) return gWVal[i];
+uint wlogReadUncached(uint addr){
+    uint pageBit=writePageBit(addr);
+    if((gWrittenPages&pageBit)!=0u){
+        for(int i=gWCnt-1;i>=0;i--) if(gWAddr[i]==addr) return gWVal[i];
+    }
     if(iFrame==0) return 0xFFFFu;
     vec4 countPixel=texelFetch(iChannel1,ivec2(MAX_WRITES,VWLOG_ROW),0);
+    if((unpackWrite(countPixel.ba)&pageBit)==0u) return 0xFFFFu;
     int count=int(countPixel.r*255.0+0.5)|(int(countPixel.g*255.0+0.5)<<8);
     for(int i=count-1;i>=0;i--){
-        vec4 entry=texelFetch(iChannel1,ivec2(i,VWLOG_ROW),0);
-        uint entryAddr=uint(entry.r*255.0+0.5)|(uint(entry.g*255.0+0.5)<<8u)|
-            (uint(entry.a*255.0+0.5)<<16u);
-        if(entryAddr==addr) return uint(entry.b*255.0+0.5);
+        uvec2 entry=readWrite(iChannel1,i);
+        if(entry.x==addr) return entry.y;
     }
     return 0xFFFFu;
+}
+uint wlogRead(uint addr){
+    uint slot=readCacheSlot(addr);
+    if((gReadCacheValid&(1u<<slot))!=0u){
+        uint entry=gReadCache[slot];
+        if((entry&0x3FFFFu)==addr){
+            uint value=entry>>18u;
+            return value==256u?0xFFFFu:value;
+        }
+    }
+    uint value=wlogReadUncached(addr);
+    // Cache misses as well: both backing textures are immutable during a slice.
+    cacheLogValue(addr,value==0xFFFFu?256u:value);
+    return value;
 }
 uint vwlogRead(uint phys_off){ return wlogRead(VRAM_KEY_BASE+phys_off); }
 
 void applyPreviousWrites(uint baseAddr, inout vec4 pixel){
     if(iFrame==0) return;
     vec4 countPixel=texelFetch(iChannel1,ivec2(MAX_WRITES,VWLOG_ROW),0);
+    if((unpackWrite(countPixel.ba)&writePageBit(baseAddr))==0u) return;
     int count=int(countPixel.r*255.0+0.5)|(int(countPixel.g*255.0+0.5)<<8);
     for(int i=0;i<count;i++){
-        vec4 entry=texelFetch(iChannel1,ivec2(i,VWLOG_ROW),0);
-        uint addr=uint(entry.r*255.0+0.5)|(uint(entry.g*255.0+0.5)<<8u)|
-            (uint(entry.a*255.0+0.5)<<16u);
+        uvec2 entry=readWrite(iChannel1,i);
+        uint addr=entry.x;
         if(addr>=baseAddr&&addr<baseAddr+4u){
-            pixel[int(addr-baseAddr)]=entry.b;
+            pixel[int(addr-baseAddr)]=float(entry.y)/255.0;
         }
     }
 }
@@ -351,6 +367,8 @@ uint executeOp(uint op){
 
 // ── CPU execution loop ────────────────────────────────────────────────────────
 void runCPU(int totalCyc){
+    gReadCacheValid=0u;
+    gWrittenPages=0u;
     for(int iter=0;iter<CPU_CYCLES_PER_FRAME*4&&totalCyc>0;iter++){
         uint cyc;
         // Interrupt check
@@ -506,7 +524,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     bool statePixel=py==0&&px>=SP_AFBC&&px<=SP_HDMA2;
     bool palettePixel=py==0&&
         ((px>=BGPAL_X0&&px<BGPAL_X0+16)||(px>=OBPAL_X0&&px<OBPAL_X0+16));
-    bool writeLogPixel=py==VWLOG_ROW&&px<=MAX_WRITES;
+    bool writeLogPixel=py==VWLOG_ROW&&(px<WLOG_PIXELS||px==MAX_WRITES);
     bool lineCapturePixel=(py==LINE_ROW0||py==LINE_ROW1)&&px<144;
     if(!statePixel&&!palettePixel&&!writeLogPixel&&!lineCapturePixel) return;
 
@@ -586,16 +604,24 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
         return;
     }
 
-    // Serialized CPU write log. Each output pixel owns one entry; Buffer B and
-    // memory pixels filter the address space they need on the following pass.
+    // Two entries per pixel; the count pixel also records page coverage.
     if(py==VWLOG_ROW){
         if(px==MAX_WRITES){
             uint count=uint(gWCnt);
-            fragColor=vec4(float(count&255u)/255.0,float(count>>8u)/255.0,0.0,1.0);
-        } else if(px<gWCnt){
-            fragColor=pk4(gWAddr[px]&255u,(gWAddr[px]>>8u)&255u,gWVal[px],gWAddr[px]>>16u);
+            fragColor=vec4(float(count&255u)/255.0,float(count>>8u)/255.0,
+                packWrite(gWrittenPages&0x3FFFFu,gWrittenPages>>18u));
         } else {
             fragColor=vec4(0.0);
+            int first=px*2;
+            // A runtime bound keeps drivers from duplicating the large array
+            // indexing code for each of the two serialized entries.
+            int entries=min(2,gWCnt-first);
+            for(int slot=0;slot<entries;slot++){
+                int index=first+slot;
+                vec2 pair=packWrite(gWAddr[index],gWVal[index]);
+                fragColor[slot*2]=pair.x;
+                fragColor[slot*2+1]=pair.y;
+            }
         }
         return;
     }
