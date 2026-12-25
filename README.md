@@ -106,7 +106,9 @@ for code executing from RAM as well as ordinary memory reads.
 The count pixel's unused components encode a conservative 26-bit hashed-page
 mask. CPU reads and memory/VRAM pixels skip a journal only when that mask proves
 the page was not written. Hash collisions merely cause an extra scan; they never
-change lookup results. This avoids repeatedly scanning hundreds of stack and
+change lookup results. OAM and HRAM have dedicated bits, while banked WRAM and
+VRAM share 24 hashed bits, so small-memory writes cannot trigger scans for code
+or tables in banked memory. This avoids repeatedly scanning hundreds of stack and
 checksum writes for unrelated, read-only RAM tables. Displaced priority entries
 can leave extra coverage bits, so the mask remains conservative.
 
@@ -142,15 +144,17 @@ ordered decoded journals, VRAM, and framebuffer pixels at frames
 with GPU completion fences between steps, retaining the full 15,000-cycle
 budget. Supply `roms` and `checkpoints` to `runRegressionTests` to customize the
 comparison. Its defaults require converted CGB-acid2, Blargg CPU 01_special,
-CPU 02_interrupts, CPU 03_op_sp_hl, the combined CPU instruction suite, and
+CPU 02_interrupts, CPU 03_op_sp_hl, CPU 09_op_r_r, and
 instruction-timing ROM PNGs in `local/` and
 `local/test_roms/`; ROMs are not distributed with this repository.
+For a baseline that already uses packed journals, such as `833be5b`, start the
+server with that revision and pass `{baselinePacked: true}`.
 Matching a baseline is a regression check, not proof that a ROM passes its
 hardware-accuracy tests.
 The default checkpoints cover startup and early execution, not the entire
-instruction suite. For CPU-heavy performance checks, run
-`test_roms/blargg_cpu_instrs_all.png` through its later tests, and wait for
-standalone `test_roms/blargg_cpu_instrs_03_op_sp_hl.png` to report `Passed`.
+individual tests. For CPU-heavy performance checks, wait for standalone
+`test_roms/blargg_cpu_instrs_03_op_sp_hl.png` and
+`test_roms/blargg_cpu_instrs_09_op_r_r.png` to report `Passed`.
 Do not judge sustained performance from the first 100 or 200 steps alone.
 
 Add `&profile=1` to the preview URL for asynchronous, per-pass GPU timings.

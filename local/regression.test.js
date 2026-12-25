@@ -43,7 +43,7 @@ async function finishFrame(context) {
   }
 }
 
-async function snapshot(machine, context) {
+async function snapshot(machine, context, validateCoverage = false) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, target(machine.a).framebuffer);
   const raw = machine.packed ? new Float32Array(513 * 37 * 4) : new Uint8Array(513 * 37 * 4);
   gl.readPixels(0, 0, 513, 37, gl.RGBA, machine.packed ? gl.FLOAT : gl.UNSIGNED_BYTE, raw);
@@ -73,13 +73,14 @@ async function snapshot(machine, context) {
       journal[index * 2 + 1] = raw[offset + 2];
     }
   }
-  if (machine.packed) {
+  if (machine.packed && validateCoverage) {
     const pages = ((bits[countOffset + 2] - 0x3F800000) >>> 13) |
       (((bits[countOffset + 3] - 0x3F800000) >>> 13) << 13);
     let required = 0;
     for (let index = 0; index < count; index += 1) {
       const key = journal[index * 2];
-      required |= 1 << (((key >>> 8) ^ (key >>> 9)) % 26);
+      required |= 1 << (key < 0x10000
+        ? (key < 0xFF80 ? 24 : 25) : ((key >>> 8) ^ (key >>> 9)) % 24);
     }
     if ((pages & required) !== required) {
       throw new Error(`${context}: journal page coverage has a false negative`);
@@ -131,10 +132,11 @@ export async function runRegressionTests({
     "test_roms/blargg_cpu_instrs_01_special.png",
     "test_roms/blargg_cpu_instrs_02_interrupts.png",
     "test_roms/blargg_cpu_instrs_03_op_sp_hl.png",
-    "test_roms/blargg_cpu_instrs_all.png",
+    "test_roms/blargg_cpu_instrs_09_op_r_r.png",
     "test_roms/blargg_instr_timing.png",
   ],
   checkpoints = [1, 2, 3, 5, 10, 20, 50, 100, 200],
+  baselinePacked = false,
 } = {}) {
   if (document.querySelector("#pause").textContent !== "Run") {
     throw new Error("Pause the preview before running regression tests");
@@ -153,7 +155,7 @@ export async function runRegressionTests({
       let expected = null, actual = null;
       try {
         if (rom.width !== 1024) throw new Error(`Invalid regression ROM width: ${rom.width}`);
-        expected = createMachine(expectedPrograms, false);
+        expected = createMachine(expectedPrograms, baselinePacked);
         const snapshots = new Map();
         for (let frame = 0; frame < Math.max(...checkpoints); frame += 1) {
           renderMachine(expected, rom.texture, frame);
@@ -171,7 +173,7 @@ export async function runRegressionTests({
           await finishFrame(`${romName}, frame ${frame + 1}, packed`);
           if (checkpoints.includes(frame + 1)) {
             compare(snapshots.get(frame + 1),
-              await snapshot(actual, `${romName}, frame ${frame + 1}, packed`), romName, frame + 1);
+              await snapshot(actual, `${romName}, frame ${frame + 1}, packed`, true), romName, frame + 1);
             checked += 1;
           }
         }

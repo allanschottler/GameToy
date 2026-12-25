@@ -236,7 +236,11 @@ uint vramCh(uint addr){return addr&3u;}
 
 // ── Write log ─────────────────────────────────────────────────────────────────
 // The count pixel's spare pair holds 26 conservative page-coverage bits.
-uint writePageBit(uint addr){return 1u<<(((addr>>8u)^(addr>>9u))%26u);}
+uint writePageBit(uint addr){
+    // OAM and HRAM each fit one page; keep them out of the banked-memory hash.
+    if(addr<0x10000u) return 1u<<(addr<0xFF80u?24u:25u);
+    return 1u<<(((addr>>8u)^(addr>>9u))%24u);
+}
 uint readCacheSlot(uint addr){return(addr^(addr>>8u))&31u;}
 void cacheLogValue(uint addr,uint val){
     uint slot=readCacheSlot(addr);

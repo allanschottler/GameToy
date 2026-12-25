@@ -5,7 +5,7 @@ export async function runCacheTests() {
     return response.text();
   }));
   const canvas = document.createElement("canvas");
-  canvas.width = 6;
+  canvas.width = 7;
   canvas.height = 1;
   const gl = canvas.getContext("webgl2", {antialias: false, depth: false});
   if (!gl || !gl.getExtension("EXT_color_buffer_float")) {
@@ -22,7 +22,8 @@ export async function runCacheTests() {
     bits[offset + 1] = 0x3F800000 + ((entry >>> 13) << 13);
   }
   raw[(34 * 513 + 512) * 4] = 2 / 255;
-  const pageBit = key => 1 << (((key >>> 8) ^ (key >>> 9)) % 26);
+  const pageBit = key => 1 << (key < 0x10000
+    ? (key < 0xFF80 ? 24 : 25) : ((key >>> 8) ^ (key >>> 9)) % 24);
   const pages = pageBit(0x1C005) | pageBit(0x101FF);
   const countOffset = (34 * 513 + 512) * 4;
   bits[countOffset + 2] = 0x3F800000 + ((pages & 8191) << 13);
@@ -64,10 +65,16 @@ void main(){
         ok=ok&&check(0x10005u,42u)&&check(0x20005u,0xFFFFu)&&check(0x10005u,42u);
     } else if(test==5){
         wlog(0x10000u,9u);
-        ok=writePageBit(0x10000u)==writePageBit(0x11300u)
-            &&check(0x10000u,9u)&&check(0x11300u,0xFFFFu)
-            &&writePageBit(0x101FFu)==writePageBit(0x112FFu)
-            &&check(0x101FFu,17u)&&check(0x112FFu,0xFFFFu);
+        ok=writePageBit(0x10000u)==writePageBit(0x11000u)
+            &&check(0x10000u,9u)&&check(0x11000u,0xFFFFu)
+            &&writePageBit(0x101FFu)==writePageBit(0x111FFu)
+            &&check(0x101FFu,17u)&&check(0x111FFu,0xFFFFu);
+    } else if(test==6){
+        wlog(0xFF80u,42u);wlog(0xFE00u,43u);
+        ok=check(0xFF80u,42u)&&check(0xFE00u,43u);
+        for(uint key=0x10000u;key<0x24000u;key+=256u){
+            ok=ok&&(gWrittenPages&writePageBit(key))==0u&&check(key,0xFFFFu);
+        }
     } else {
         for(int i=0;i<MAX_WRITES;i++){
             gWAddr[i]=0x10000u+uint(i);gWVal[i]=uint(i)&255u;
@@ -118,19 +125,19 @@ void main(){
     gl.useProgram(program);
     gl.uniform1i(gl.getUniformLocation(program, "iFrame"), 1);
     gl.uniform1i(gl.getUniformLocation(program, "iChannel1"), 0);
-    gl.viewport(0, 0, 6, 1);
+    gl.viewport(0, 0, 7, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    const pixels = new Uint8Array(24);
-    gl.readPixels(0, 0, 6, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const pixels = new Uint8Array(28);
+    gl.readPixels(0, 0, 7, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) {
       throw new Error("Cache test GPU readback failed");
     }
-    for (let index = 0; index < 6; index++) {
+    for (let index = 0; index < 7; index++) {
       if (pixels[index * 4] !== 0 || pixels[index * 4 + 3] !== 255) {
         throw new Error(`Cache case ${index} differs from uncached journal reads`);
       }
     }
-    return {cases: 6, result: "Cache and page-mask collisions, writes and overflow replacement preserve reads"};
+    return {cases: 7, result: "Cache and page-mask collisions, memory-region isolation, writes and overflow replacement preserve reads"};
   } finally {
     gl.deleteTexture(texture);
     gl.deleteProgram(program);
