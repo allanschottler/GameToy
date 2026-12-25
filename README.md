@@ -76,6 +76,19 @@ as above. The default width must remain **1024** for this shader. Use
 `python3 rom_to_png.py --help` for conversion options; changing the width
 produces an image incompatible with this shader.
 
+## Local shader preview
+
+The shader sources and WebGL2 preview are in `local/`. Run
+`python3 local/preview_server.py`. Place a converted ROM PNG in `local/`, then
+open `http://127.0.0.1:8000/?rom=your_rom.png`. The ROM picker can switch ROMs
+after startup.
+
+When copying the shaders to ShaderToy, update Common, Buffer A, and Buffer B
+together: Buffer A serializes a shared write log, and Buffer B decodes its
+bank-adjusted VRAM entries. Memory pixels apply the previous log while CPU
+reads overlay it, avoiding CPU execution for every memory pixel. Channel-dependent
+helpers belong in Buffer A, not Common.
+
 ## Current limitations
 
 This is an experimental emulator, not a fully compatible Game Boy. The current

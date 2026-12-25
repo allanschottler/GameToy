@@ -1,0 +1,435 @@
+const canvas = document.querySelector("#screen");
+const statusElement = document.querySelector("#status");
+const pauseButton = document.querySelector("#pause");
+const stepButton = document.querySelector("#step");
+const resetButton = document.querySelector("#reset");
+const romInput = document.querySelector("#rom");
+
+const gl = canvas.getContext("webgl2", {
+  alpha: false,
+  antialias: false,
+  depth: false,
+  stencil: false,
+});
+
+if (!gl) {
+  fail(new Error("WebGL2 is unavailable. Enable hardware acceleration or use a WebGL2-capable browser."));
+  throw new Error("WebGL2 unavailable");
+}
+
+const ROM_WIDTH = 1024;
+const params = new URLSearchParams(location.search);
+// ShaderToy buffers are viewport-sized; these cover every texel the passes use.
+const BUFFER_SIZES = {
+  a: [513, 37],
+  b: [256, 16],
+  c: [160, 144],
+};
+
+const vertexSource = `#version 300 es
+precision highp float;
+const vec2 POSITIONS[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+);
+void main() {
+    gl_Position = vec4(POSITIONS[gl_VertexID], 0.0, 1.0);
+}`;
+
+let running = false;
+let frame = 0;
+let lastRenderTime = 0;
+let romTexture = null;
+let buffers = null;
+let programs = null;
+const initialRomName = new URLSearchParams(location.search).get("rom") || "cgb_acid2_rom.png";
+let currentRomName = initialRomName;
+let requestedFrames = Number.POSITIVE_INFINITY;
+
+function setStatus(message, error = false) {
+  statusElement.textContent = message;
+  statusElement.classList.toggle("error", error);
+}
+
+function fail(error) {
+  console.error(error);
+  setStatus(error instanceof Error ? error.message : String(error), true);
+}
+
+function compileShader(type, source, label) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader) || "Unknown shader compiler error";
+    gl.deleteShader(shader);
+    throw new Error(`${label} compilation failed:\n${log}`);
+  }
+  return shader;
+}
+
+function linkProgram(fragmentSource, label) {
+  const vertexShader = compileShader(gl.VERTEX_SHADER, vertexSource, "Vertex shader");
+  const fragmentShader = compileShader(gl.FRAGMENT_SHADER, fragmentSource, label);
+  const program = gl.createProgram();
+  gl.attachShader(program, vertexShader);
+  gl.attachShader(program, fragmentShader);
+  gl.linkProgram(program);
+  gl.deleteShader(vertexShader);
+  gl.deleteShader(fragmentShader);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(program) || "Unknown shader linker error";
+    gl.deleteProgram(program);
+    throw new Error(`${label} link failed:\n${log}`);
+  }
+  return program;
+}
+
+function makeFragmentSource(common, body, channels) {
+  return `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec3 iResolution;
+uniform int iFrame;
+uniform float iTime;
+${channels.map((channel) => `uniform sampler2D iChannel${channel};`).join("\n")}
+out vec4 fragOutput;
+${common}
+${body}
+void main() {
+    mainImage(fragOutput, gl_FragCoord.xy);
+}`;
+}
+
+function makeTexture(width, height, data = null) {
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    width,
+    height,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    data,
+  );
+  return texture;
+}
+
+function destroyTexturePair(pair) {
+  for (const target of pair.targets) {
+    gl.deleteFramebuffer(target.framebuffer);
+    gl.deleteTexture(target.texture);
+  }
+}
+
+function makeTexturePair(width, height) {
+  const targets = [];
+  for (let index = 0; index < 2; index += 1) {
+    const texture = makeTexture(width, height);
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      texture,
+      0,
+    );
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      throw new Error(`Framebuffer ${width}x${height} is incomplete`);
+    }
+    targets.push({ framebuffer, texture });
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { width, height, targets, current: 0 };
+}
+
+function createRenderBuffers() {
+  return {
+    a: makeTexturePair(...BUFFER_SIZES.a),
+    b: makeTexturePair(...BUFFER_SIZES.b),
+    c: makeTexturePair(...BUFFER_SIZES.c),
+  };
+}
+
+function resetBuffers() {
+  if (buffers) {
+    destroyTexturePair(buffers.a);
+    destroyTexturePair(buffers.b);
+    destroyTexturePair(buffers.c);
+  }
+  buffers = createRenderBuffers();
+  frame = 0;
+  updateButtonLabels();
+  renderOnce();
+}
+
+function bindTexture(unit, texture) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+}
+
+function draw(program, width, height, framebuffer, channels) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.viewport(0, 0, width, height);
+  gl.useProgram(program);
+  for (let unit = 0; unit < channels.length; unit += 1) {
+    bindTexture(unit, channels[unit]);
+  }
+  gl.uniform1i(gl.getUniformLocation(program, "iChannel0"), 0);
+  gl.uniform1i(gl.getUniformLocation(program, "iChannel1"), 1);
+  gl.uniform1i(gl.getUniformLocation(program, "iChannel2"), 2);
+  gl.uniform1i(gl.getUniformLocation(program, "iChannel3"), 3);
+  gl.uniform3f(gl.getUniformLocation(program, "iResolution"), width, height, 1);
+  gl.uniform1i(gl.getUniformLocation(program, "iFrame"), frame);
+  gl.uniform1f(gl.getUniformLocation(program, "iTime"), frame / 60);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function target(pair, offset = 0) {
+  return pair.targets[(pair.current + offset) & 1];
+}
+
+function renderPasses() {
+  const oldA = target(buffers.a);
+  const oldB = target(buffers.b);
+  const oldC = target(buffers.c);
+  const newA = target(buffers.a, 1);
+  const newB = target(buffers.b, 1);
+  const newC = target(buffers.c, 1);
+  const fallback = oldA.texture;
+
+  draw(programs.a, buffers.a.width, buffers.a.height, newA.framebuffer, [
+    romTexture,
+    oldA.texture,
+    oldB.texture,
+    fallback,
+  ]);
+  buffers.a.current = (buffers.a.current + 1) & 1;
+
+  draw(programs.b, buffers.b.width, buffers.b.height, newB.framebuffer, [
+    newA.texture,
+    oldB.texture,
+    fallback,
+    fallback,
+  ]);
+  buffers.b.current = (buffers.b.current + 1) & 1;
+
+  draw(programs.c, buffers.c.width, buffers.c.height, newC.framebuffer, [
+    newA.texture,
+    newB.texture,
+    oldC.texture,
+    fallback,
+  ]);
+  buffers.c.current = (buffers.c.current + 1) & 1;
+
+  draw(programs.image, canvas.width, canvas.height, null, [
+    newC.texture,
+    newA.texture,
+    newB.texture,
+    fallback,
+  ]);
+
+  frame += 1;
+}
+
+function readProgramCounter() {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target(buffers.a).framebuffer);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(2, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return ((pixel[3] << 8) | pixel[2]).toString(16).toUpperCase().padStart(4, "0");
+}
+
+function readStateByte(statePixel, channel) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target(buffers.a).framebuffer);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(statePixel, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return pixel[channel];
+}
+
+function renderOnce() {
+  if (!programs || !buffers || !romTexture) return;
+  renderPasses();
+  const programCounter = readProgramCounter();
+  const ly = readStateByte(5, 2);
+  const lcdc = readStateByte(5, 0);
+  setStatus(
+    `ROM: ${currentRomName} | frame: ${frame} | PC: 0x${programCounter}` +
+    ` | LY: 0x${ly.toString(16).padStart(2, "0")}` +
+    ` | LCDC: 0x${lcdc.toString(16).padStart(2, "0")}`,
+  );
+  if (requestedFrames !== Number.POSITIVE_INFINITY && frame >= requestedFrames) {
+    running = false;
+  }
+  updateButtonLabels();
+}
+
+function updateButtonLabels() {
+  pauseButton.textContent = running ? "Pause" : "Run";
+  pauseButton.disabled = !programs;
+  stepButton.disabled = !programs || running;
+  resetButton.disabled = !programs;
+}
+
+function tick(timestamp) {
+  if (running && timestamp - lastRenderTime >= 50) {
+    lastRenderTime = timestamp;
+    try {
+      renderOnce();
+    } catch (error) {
+      running = false;
+      fail(error);
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+async function loadImageRom(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    image,
+  );
+  return { texture, width: image.width, height: image.height };
+}
+
+function padRom(bytes) {
+  const height = Math.max(1, Math.ceil(bytes.length / (ROM_WIDTH * 4)));
+  const padded = new Uint8Array(ROM_WIDTH * height * 4);
+  padded.fill(0xff);
+  padded.set(bytes);
+  return { data: padded, width: ROM_WIDTH, height };
+}
+
+async function loadRawRom(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length === 0) throw new Error("The selected ROM is empty.");
+  const encoded = padRom(bytes);
+  return {
+    texture: makeTexture(encoded.width, encoded.height, encoded.data),
+    width: encoded.width,
+    height: encoded.height,
+  };
+}
+
+function replaceRomTexture(loaded) {
+  if (romTexture) gl.deleteTexture(romTexture);
+  romTexture = loaded.texture;
+  if (loaded.width !== ROM_WIDTH) {
+    running = false;
+    throw new Error(
+      `ROM image width is ${loaded.width}; expected ${ROM_WIDTH}. ` +
+      "Use rom_to_png.py to create a ShaderToy-compatible image.",
+    );
+  }
+}
+
+async function loadPrograms() {
+  const names = [
+    "common.glsl",
+    "buf_a.glsl",
+    "buf_b.glsl",
+    "buf_c.glsl",
+    "image.glsl",
+  ];
+  const [common, a, b, c, image] = await Promise.all(
+    names.map(async (name) => {
+      const response = await fetch(name);
+      if (!response.ok) throw new Error(`Could not load ${name}: HTTP ${response.status}`);
+      return response.text();
+    }),
+  );
+  const commonShader = compileShader(
+    gl.FRAGMENT_SHADER,
+    makeFragmentSource(common, "void mainImage(out vec4 color, in vec2 coord) { color = vec4(0.0); }", []),
+    "Common",
+  );
+  gl.deleteShader(commonShader);
+  return {
+    a: linkProgram(makeFragmentSource(common, a, [0, 1, 2]), "Buffer A"),
+    b: linkProgram(makeFragmentSource(common, b, [0, 1]), "Buffer B"),
+    c: linkProgram(makeFragmentSource(common, c, [0, 1, 2]), "Buffer C"),
+    image: linkProgram(makeFragmentSource(common, image, [0, 1, 2]), "Image"),
+  };
+}
+
+pauseButton.addEventListener("click", () => {
+  running = !running;
+  updateButtonLabels();
+});
+
+stepButton.addEventListener("click", () => {
+  try {
+    renderOnce();
+  } catch (error) {
+    fail(error);
+  }
+});
+
+resetButton.addEventListener("click", () => {
+  try {
+    resetBuffers();
+  } catch (error) {
+    fail(error);
+  }
+});
+
+romInput.addEventListener("change", async () => {
+  const [file] = romInput.files;
+  if (!file) return;
+  running = false;
+  setStatus(`Loading ${file.name}...`);
+  try {
+    const loaded = file.type === "image/png" || file.name.toLowerCase().endsWith(".png")
+      ? await loadImageRom(URL.createObjectURL(file))
+      : await loadRawRom(file);
+    currentRomName = file.name;
+    replaceRomTexture(loaded);
+    resetBuffers();
+  } catch (error) {
+    fail(error);
+  }
+});
+
+try {
+  programs = await loadPrograms();
+  replaceRomTexture(await loadImageRom(`./${encodeURIComponent(initialRomName)}`));
+  buffers = createRenderBuffers();
+  requestedFrames = params.has("frames")
+    ? Math.max(0, Number.parseInt(params.get("frames"), 10) || 0)
+    : Number.POSITIVE_INFINITY;
+  running = requestedFrames !== 0;
+  updateButtonLabels();
+  if (requestedFrames !== Number.POSITIVE_INFINITY) {
+    while (running && frame < requestedFrames) renderOnce();
+  } else if (requestedFrames !== 0) {
+    renderOnce();
+  }
+  requestAnimationFrame(tick);
+} catch (error) {
+  running = false;
+  updateButtonLabels();
+  fail(error);
+}

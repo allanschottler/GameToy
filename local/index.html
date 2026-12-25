@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameToy local preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+      background: #101318;
+      color: #e8edf2;
+    }
+
+    body {
+      display: grid;
+      min-height: 100vh;
+      margin: 0;
+      place-items: center;
+    }
+
+    main {
+      width: min(960px, calc(100vw - 32px));
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: 1.1rem;
+    }
+
+    canvas {
+      display: block;
+      width: min(100%, 640px);
+      height: auto;
+      border: 1px solid #39424d;
+      background: #050607;
+      image-rendering: pixelated;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    button,
+    input::file-selector-button {
+      border: 1px solid #465160;
+      border-radius: 4px;
+      padding: 7px 10px;
+      background: #20262d;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    button:hover,
+    input::file-selector-button:hover {
+      background: #2a323c;
+    }
+
+    button:disabled {
+      cursor: wait;
+      opacity: 0.55;
+    }
+
+    input[type="file"] {
+      min-width: 250px;
+    }
+
+    #status {
+      margin: 10px 0 0;
+      min-height: 1.5em;
+      color: #b8c2ce;
+      font: 0.85rem ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: pre-wrap;
+    }
+
+    #status.error {
+      color: #ff8c8c;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>GameToy WebGL2 preview</h1>
+    <canvas id="screen" width="640" height="576" aria-label="Emulator output"></canvas>
+    <div class="toolbar">
+      <button id="pause" type="button" disabled>Pause</button>
+      <button id="step" type="button" disabled>Step</button>
+      <button id="reset" type="button" disabled>Reset</button>
+      <label>
+        ROM:
+        <input id="rom" type="file" accept=".png,.gb,.gbc,image/png">
+      </label>
+    </div>
+    <p id="status">Compiling shaders...</p>
+  </main>
+  <script type="module" src="./preview.js"></script>
+</body>
+</html>
