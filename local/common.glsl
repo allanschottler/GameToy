@@ -365,12 +365,15 @@ void timerTick(){
         }
     }
 }
+uint timerPeriod(){
+    uint frequency=gTAC&3u;
+    return frequency==0u?1024u:frequency==1u?16u:frequency==2u?64u:256u;
+}
 void stepTimer(uint cyc){
     // Between falling edges, only DIV changes. Pending reloads still tick
     // cycle-by-cycle so their four-cycle delay and IRQ timing stay unchanged.
     if(gTOF==0u){
-        uint frequency=gTAC&3u;
-        uint period=frequency==0u?1024u:frequency==1u?16u:frequency==2u?64u:256u;
+        uint period=timerPeriod();
         if((gTAC&4u)==0u||cyc<period-(gDIV&(period-1u))){
             gDIV=(gDIV+cyc)&0xFFFFu;
             return;

@@ -1,4 +1,9 @@
-/local/
+/local/*
+!/local/*.glsl
+!/local/*.test.js
+!/local/preview.js
+!/local/index.html
+!/local/preview_server.py
 *.gb
 *.gbc
 *_rom.png

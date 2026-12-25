@@ -19,6 +19,14 @@ if (!gl) {
 
 const ROM_WIDTH = 1024;
 const params = new URLSearchParams(location.search);
+const profileElement = document.querySelector("#profile");
+const gpuTimer = params.has("profile") ? gl.getExtension("EXT_disjoint_timer_query_webgl2") : null;
+const gpuQueries = [];
+const gpuSamples = new Map();
+profileElement.hidden = !params.has("profile");
+profileElement.textContent = gpuTimer
+  ? "GPU profiling: warming up..."
+  : "GPU profiling unavailable: EXT_disjoint_timer_query_webgl2 is not supported.";
 // ShaderToy buffers are viewport-sized; these cover every texel the passes use.
 const BUFFER_SIZES = {
   a: [513, 37],
@@ -161,6 +169,7 @@ function createRenderBuffers() {
 }
 
 function resetBuffers() {
+  clearGpuTimings();
   if (buffers) {
     destroyTexturePair(buffers.a);
     destroyTexturePair(buffers.b);
@@ -177,7 +186,41 @@ function bindTexture(unit, texture) {
   gl.bindTexture(gl.TEXTURE_2D, texture);
 }
 
-function draw(program, width, height, framebuffer, channels) {
+function clearGpuTimings() {
+  for (const { query } of gpuQueries) gl.deleteQuery(query);
+  gpuQueries.length = 0;
+  gpuSamples.clear();
+  if (gpuTimer) profileElement.textContent = "GPU profiling: warming up...";
+}
+
+function collectGpuTimings() {
+  if (!gpuTimer) return;
+  if (gl.getParameter(gpuTimer.GPU_DISJOINT_EXT)) {
+    clearGpuTimings();
+    profileElement.textContent = "GPU clock changed; invalid timing samples discarded.";
+    return;
+  }
+  for (let index = gpuQueries.length - 1; index >= 0; index -= 1) {
+    const { query, label } = gpuQueries[index];
+    if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) continue;
+    const milliseconds = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+    gl.deleteQuery(query);
+    gpuQueries.splice(index, 1);
+    const sample = gpuSamples.get(label) || { total: 0, count: 0 };
+    sample.total += milliseconds;
+    sample.count += 1;
+    gpuSamples.set(label, sample);
+  }
+  if (gpuSamples.size > 0) {
+    profileElement.textContent = "GPU per-pass averages: " +
+      ["A", "B", "C", "Image"].filter(label => gpuSamples.has(label)).map(label => {
+        const { total, count } = gpuSamples.get(label);
+        return `${label}: ${(total / count).toFixed(3)} ms (${count} samples)`;
+      }).join(" | ");
+  }
+}
+
+function draw(program, width, height, framebuffer, channels, label) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, width, height);
   gl.useProgram(program);
@@ -191,7 +234,17 @@ function draw(program, width, height, framebuffer, channels) {
   gl.uniform3f(gl.getUniformLocation(program, "iResolution"), width, height, 1);
   gl.uniform1i(gl.getUniformLocation(program, "iFrame"), frame);
   gl.uniform1f(gl.getUniformLocation(program, "iTime"), frame / 60);
+  let query = null;
+  if (gpuTimer && frame >= 20 && frame % 10 === 0 && gpuQueries.length < 16) {
+    query = gl.createQuery();
+    if (!query) throw new Error(`Could not create GPU timing query for ${label}`);
+    gl.beginQuery(gpuTimer.TIME_ELAPSED_EXT, query);
+  }
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (query) {
+    gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);
+    gpuQueries.push({ query, label });
+  }
 }
 
 function target(pair, offset = 0) {
@@ -212,7 +265,7 @@ function renderPasses() {
     oldA.texture,
     oldB.texture,
     fallback,
-  ]);
+  ], "A");
   buffers.a.current = (buffers.a.current + 1) & 1;
 
   draw(programs.b, buffers.b.width, buffers.b.height, newB.framebuffer, [
@@ -220,7 +273,7 @@ function renderPasses() {
     oldB.texture,
     fallback,
     fallback,
-  ]);
+  ], "B");
   buffers.b.current = (buffers.b.current + 1) & 1;
 
   draw(programs.c, buffers.c.width, buffers.c.height, newC.framebuffer, [
@@ -228,7 +281,7 @@ function renderPasses() {
     newB.texture,
     oldC.texture,
     fallback,
-  ]);
+  ], "C");
   buffers.c.current = (buffers.c.current + 1) & 1;
 
   draw(programs.image, canvas.width, canvas.height, null, [
@@ -236,7 +289,7 @@ function renderPasses() {
     newA.texture,
     newB.texture,
     fallback,
-  ]);
+  ], "Image");
 
   frame += 1;
 }
@@ -282,6 +335,7 @@ function updateButtonLabels() {
 }
 
 function tick(timestamp) {
+  collectGpuTimings();
   if (running && timestamp - lastRenderTime >= 50) {
     lastRenderTime = timestamp;
     try {

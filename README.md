@@ -95,6 +95,16 @@ To check all DIV values, timer frequencies, and overflow-delay boundaries,
 run `await (await import("./timer.test.js")).runTimerTests()` in the preview
 page's browser console.
 
+HALT periods are batched only up to the next timer or PPU boundary, aligned to
+the original four-cycle idle steps. Active DMA, pending timer reloads, and
+mode-3 capture of the current scanline keep four-cycle stepping. Check these
+boundaries with `await (await import("./halt.test.js")).runHaltTests()`.
+
+Add `&profile=1` to the preview URL for asynchronous, per-pass GPU timings.
+These exclude the preview's 20 FPS scheduling cap and CPU readbacks. The
+preview reports unsupported timer queries and discards GPU-clock-disjoint
+samples instead of treating them as valid measurements.
+
 ## Current limitations
 
 This is an experimental emulator, not a fully compatible Game Boy. The current

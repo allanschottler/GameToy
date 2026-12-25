@@ -359,6 +359,21 @@ void runCPU(int totalCyc){
         } else if(gHalt!=0u){
             if((gIF&gIE&0x1Fu)!=0u) gHalt=0u;
             cyc=4u;
+            // HALT cannot change memory here. Stop at the first hardware event,
+            // on the same four-cycle boundary as repeated idle iterations.
+            if(gHalt!=0u&&gDMAact==0u&&gHDMAlen==0u&&gTOF==0u&&
+               (gCapLine!=int(gLY)||gMode!=3u)){
+                cyc=uint((totalCyc+3)/4)*4u;
+                if((gLCDC&0x80u)!=0u){
+                    uint boundary=gDot<80u?80u:gDot<252u?252u:456u;
+                    cyc=min(cyc,((boundary-gDot+3u)/4u)*4u);
+                }
+                if((gTAC&4u)!=0u){
+                    uint period=timerPeriod();
+                    uint nextEdge=period-(gDIV&(period-1u));
+                    cyc=min(cyc,((nextEdge+3u)/4u)*4u);
+                }
+            }
         } else {
             // EI delay: enable IME AFTER this instruction
             bool eiThisInstr=(gEI!=0u);
