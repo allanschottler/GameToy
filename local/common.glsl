@@ -365,7 +365,19 @@ void timerTick(){
         }
     }
 }
-void stepTimer(uint cyc){for(uint i=0u;i<cyc;i++) timerTick();}
+void stepTimer(uint cyc){
+    // Between falling edges, only DIV changes. Pending reloads still tick
+    // cycle-by-cycle so their four-cycle delay and IRQ timing stay unchanged.
+    if(gTOF==0u){
+        uint frequency=gTAC&3u;
+        uint period=frequency==0u?1024u:frequency==1u?16u:frequency==2u?64u:256u;
+        if((gTAC&4u)==0u||cyc<period-(gDIV&(period-1u))){
+            gDIV=(gDIV+cyc)&0xFFFFu;
+            return;
+        }
+    }
+    for(uint i=0u;i<cyc;i++) timerTick();
+}
 
 // ── OAM DMA step ─────────────────────────────────────────────────────────────
 // busRead is defined per-pass, so DMA body is in each pass

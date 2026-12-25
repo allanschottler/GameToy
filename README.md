@@ -89,6 +89,12 @@ bank-adjusted VRAM entries. Memory pixels apply the previous log while CPU
 reads overlay it, avoiding CPU execution for every memory pixel. Channel-dependent
 helpers belong in Buffer A, not Common.
 
+The timer advances DIV directly when the timer is disabled or no falling edge
+can occur. Falling edges and pending overflow reloads retain per-cycle stepping.
+To check all DIV values, timer frequencies, and overflow-delay boundaries,
+run `await (await import("./timer.test.js")).runTimerTests()` in the preview
+page's browser console.
+
 ## Current limitations
 
 This is an experimental emulator, not a fully compatible Game Boy. The current
