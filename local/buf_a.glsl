@@ -371,6 +371,9 @@ void runCPU(int totalCyc){
     gReadCacheValid=0u;
     gWrittenPages=0u;
     for(int iter=0;iter<CPU_CYCLES_PER_FRAME*4&&totalCyc>0;iter++){
+        // An instruction can write two bytes and advance OAM DMA by six.
+        // End the slice before either can overflow the materialization journal.
+        if(gWCnt>MAX_WRITES-8) break;
         uint cyc;
         // Interrupt check
         if(gIME!=0u&&(gIF&gIE&0x1Fu)!=0u){
@@ -409,10 +412,11 @@ void runCPU(int totalCyc){
             if(eiThisInstr) gIME=1u; // EI takes effect after the instruction that follows EI
         }
         // Execute pending HDMA (triggered by writeIO 0xFF55); copy ROM->VRAM
-        // Spread across frames if transfer > MAX_VWRITES: advance pointer by
+        // Spread across frames if transfer > MAX_WRITES: advance pointer by
         // actual bytes written, leave remainder for next frame(s).
         if(gHDMAlen>0u){
-            int avail=MAX_WRITES-gWCnt; // remaining main log capacity
+            int dmaWrites=gDMAact!=0u?int(min(gDMArem,(gDMAcyc+cyc)/4u)):0;
+            int avail=MAX_WRITES-gWCnt-dmaWrites;
             if(avail>0){
                 uint xfer=(gHDMAlen<uint(avail))?gHDMAlen:uint(avail);
                 for(uint b=0u;b<xfer;b++){

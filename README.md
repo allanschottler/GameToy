@@ -115,6 +115,14 @@ displaced key. The cache resets for every CPU slice and does not change write
 order, overflow policy, or the cycle budget. This avoids repeated journal scans
 for code executing from RAM as well as ordinary memory reads.
 
+CPU slices now stop at instruction boundaries before the journal can overflow.
+The next step materializes those writes and resumes execution; timers and the
+PPU advance only for cycles actually executed. HDMA reserves room for the
+instruction's pending OAM DMA bytes. The 15,000-cycle budget is a maximum:
+write-heavy slices may end earlier, rather than losing ordinary or stack writes.
+Check these boundaries with
+`await (await import("./journal.test.js")).runJournalTests()`.
+
 The count pixel's unused components encode a conservative 26-bit hashed-page
 mask. CPU reads and memory/VRAM pixels skip a journal only when that mask proves
 the page was not written. Hash collisions merely cause an extra scan; they never
@@ -156,7 +164,7 @@ priority-slot eviction against uncached journal reads. Regression
 tests compare exact CPU state, WRAM, HRAM/OAM, palettes, scanline captures,
 ordered decoded journals, VRAM, and framebuffer pixels at frames
 1, 2, 3, 5, 10, 20, 50, 100, and 200. Baseline and candidate run sequentially
-with GPU completion fences between steps, retaining the full 15,000-cycle
+with GPU completion fences between steps, using the maximum 15,000-cycle
 budget. Supply `roms` and `checkpoints` to `runRegressionTests` to customize the
 comparison. Its defaults require converted CGB-acid2, Blargg CPU 01_special,
 CPU 02_interrupts, CPU 03_op_sp_hl, CPU 09_op_r_r, and
@@ -166,6 +174,9 @@ For a baseline that already uses packed journals, such as `833be5b`, start the
 server with that revision and pass `{baselinePacked: true}`.
 The comparison excludes the two new cartridge/JOYP metadata bytes; input and
 DMG rendering have separate focused checks.
+Older baselines that dropped writes can differ in both state and execution
+progress for overflowing workloads. Those differences require inspection;
+matching fixed shader-frame checkpoints is not an accuracy oracle there.
 Matching a baseline is a regression check, not proof that a ROM passes its
 hardware-accuracy tests.
 The default checkpoints cover startup and early execution, not the entire
