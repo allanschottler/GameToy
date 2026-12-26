@@ -35,6 +35,9 @@ first, then reload the shader page after installing.
    ROM from the beginning. Reducing the viewport size will speed up the entire 
    process proportionally. Keep it at least **513 x 144 pixels**; 
    Making it smaller can break the emulator.  
+4. Set **Buffer A iChannel3** to ShaderToy's **Keyboard** texture.
+   Controls: arrows = D-pad, **X** = A, **Z** = B, **Shift** = Select,
+   **Enter** = Start.
 
 The loader remembers the most recently
 loaded texture in ShaderToy's browser storage when space permits; if it cannot,
@@ -84,10 +87,19 @@ open `http://127.0.0.1:8000/?rom=your_rom.png`. The ROM picker can switch ROMs
 after startup.
 
 When copying the shaders to ShaderToy, update **Common, Buffer A, Buffer B,
-and Image together**, then restart the shader. Buffer A serializes a shared
+Buffer C, and Image together**, then restart the shader. Buffer A serializes a shared
 write log, and Buffer B decodes its bank-adjusted VRAM entries. Memory pixels
 apply the previous log while CPU reads overlay it, avoiding CPU execution for
 every memory pixel.
+
+Monochrome cartridges use their BGP/OBP palettes, ignore CGB tile/bank
+attributes, and use DMG sprite X priority. The cartridge header selects the
+graphics mode; there are no game-specific checks. DMG cartridges also skip CPU
+execution in the 32 unused CGB palette pixels, reducing CPU fan-out to **561**.
+The two formerly unused bytes in state pixel 15 store cartridge mode and JOYP.
+Joypad reads honor row selection, and falling input edges request the joypad
+interrupt. Input is sampled from ShaderToy's Keyboard texture once per step;
+the local preview supplies the same key layout and releases keys on blur.
 
 The log packs two entries per RGBA float pixel, reducing CPU-running pixels
 from 849 to **593** per step without reducing the 512-entry capacity or changing
@@ -131,6 +143,9 @@ with `?rom=your_rom.png&frames=0`. In its browser console, run:
 ```js
 await (await import("./packing.test.js")).runPackingTests();
 await (await import("./cache.test.js")).runCacheTests();
+await (await import("./joypad.test.js")).runJoypadTests();
+await (await import("./joypad.test.js")).runKeyboardTests();
+await (await import("./dmg.test.js")).runDmgTests();
 await (await import("./regression.test.js")).runRegressionTests();
 ```
 
@@ -149,6 +164,8 @@ instruction-timing ROM PNGs in `local/` and
 `local/test_roms/`; ROMs are not distributed with this repository.
 For a baseline that already uses packed journals, such as `833be5b`, start the
 server with that revision and pass `{baselinePacked: true}`.
+The comparison excludes the two new cartridge/JOYP metadata bytes; input and
+DMG rendering have separate focused checks.
 Matching a baseline is a regression check, not proof that a ROM passes its
 hardware-accuracy tests.
 The default checkpoints cover startup and early execution, not the entire
@@ -165,7 +182,8 @@ samples instead of treating them as valid measurements.
 ## Current limitations
 
 This is an experimental emulator, not a fully compatible Game Boy. The current
-shader has a 2 MiB ROM addressing limit, incomplete cartridge banking, no
-working joypad input, and no cartridge save RAM or RTC. Some ROMs may show
+shader has a 2 MiB ROM addressing limit, incomplete cartridge banking, and no
+audio, cartridge save RAM, or RTC. The 15,000-cycle budget per ShaderToy step
+is unchanged, so a high shader FPS is not full-speed Game Boy timing. Some ROMs may show
 graphics glitches, fail tests, or not run. ShaderToy performance depends on
 the GPU and viewport size.

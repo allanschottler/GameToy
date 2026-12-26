@@ -35,7 +35,7 @@ void main(){
     attach(gl.FRAGMENT_SHADER, `#version 300 es
 precision highp float;
 precision highp int;
-uniform sampler2D iChannel0,iChannel1,iChannel2;
+uniform sampler2D iChannel0,iChannel1,iChannel2,iChannel3;
 uniform int iFrame;
 uniform bool reference;
 uniform int budget;

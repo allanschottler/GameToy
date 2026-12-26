@@ -134,7 +134,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     uint BGP   = stByte(7, 0u);
     uint OBP0  = stByte(7, 1u);
     uint OBP1  = stByte(7, 2u);
-    bool is_cgb = true; // This renderer targets CGB graphics.
+    bool is_cgb = stByte(SP_HDMA2, 2u) != 0u;
 
     uint screen_py = uint(py);
     uint screen_px = uint(px);
@@ -182,7 +182,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
         uint tile_num = vramByte(map_addr, 0u);
 
         // CGB: also read tile attributes from VRAM bank 1
-        uint attr = vramByte(map_addr, 1u);
+        uint attr = is_cgb ? vramByte(map_addr, 1u) : 0u;
         uint pal_num  = attr & 7u;        // CGB: BG palette 0-7
         uint tile_vbank = (attr >> 3u) & 1u; // CGB: VRAM bank for tile data
         bool flip_x   = (attr & 0x20u) != 0u;
@@ -211,7 +211,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     }
 
     // ── Window layer ──────────────────────────────────────────────────────────
-    bool win_en = (LCDC & 0x20u) != 0u;
+    bool win_en = bg_en && (LCDC & 0x20u) != 0u;
     bool on_window = false;
     if(win_en && screen_px + 7u >= WX && screen_py >= WY){
         on_window = true;
@@ -226,7 +226,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
         uint tx = wx_px & 7u;
         uint map_addr = win_map_base + tileRow * 32u + tileCol;
         uint tile_num = vramByte(map_addr, 0u);
-        uint attr     = vramByte(map_addr, 1u);
+        uint attr     = is_cgb ? vramByte(map_addr, 1u) : 0u;
         uint pal_num  = attr & 7u;
         uint tile_vbank = (attr >> 3u) & 1u;
         bool flip_x   = (attr & 0x20u) != 0u;
@@ -259,10 +259,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 
         // Scan OAM for sprites that cover this pixel
         // GBC: up to 10 sprites per scanline, priority by OAM index (lower = higher)
-        // We scan all 40 OAM entries and pick the first visible one that covers (px,py)
+        // CGB uses OAM order; DMG uses X first, then OAM order.
         bool sprite_drawn = false;
+        uint best_sprite_x = 256u;
         int line_sprites = 0;
-        for(int s = 0; s < 40 && !sprite_drawn && line_sprites < 10; s++){
+        for(int s = 0; s < 40 && (is_cgb ? !sprite_drawn : true) && line_sprites < 10; s++){
             uint sy   = oamByte(s, 0u); // Y + 16
             uint sx   = oamByte(s, 1u); // X + 8
             uint stile= oamByte(s, 2u);
@@ -276,6 +277,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
             line_sprites += 1;
 
             if(screen_px < sX || screen_px >= sX + 8u) continue;
+            if(!is_cgb && sx >= best_sprite_x) continue;
 
             // This sprite covers our pixel
             bool sflip_x = (sattr & 0x20u) != 0u;
@@ -283,7 +285,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
             bool s_priority = (sattr & 0x80u) != 0u; // 0=over BG, 1=behind BG non-zero
             uint spal_cgb = sattr & 7u;
             uint spal_dmg = (sattr >> 4u) & 1u;
-            uint svbank   = (sattr >> 3u) & 1u;
+            uint svbank   = is_cgb ? (sattr >> 3u) & 1u : 0u;
 
             uint stx = screen_px - sX;
             uint sty = screen_py - sY;
@@ -313,7 +315,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
                 bg_master_priority &&
                 (s_priority || bg_priority) &&
                 bg_color_idx != 0u;
-            if(behind_bg) continue;
+            if(behind_bg){
+                if(!is_cgb){best_sprite_x=sx;final_color=bg_color;}
+                continue;
+            }
 
             if(is_cgb){
                 final_color = objPalColor(spal_cgb, cidx);
@@ -321,6 +326,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
                 uint pal_reg = (spal_dmg == 0u) ? OBP0 : OBP1;
                 final_color = dmgColor(dmgPalShade(pal_reg, cidx));
             }
+            best_sprite_x = sx;
             sprite_drawn = true;
         }
     }

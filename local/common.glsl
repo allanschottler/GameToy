@@ -18,7 +18,7 @@
 #define SP_DMA   12  // dma_active,dma_remain,dma_cycles,timer_of_c
 #define SP_FRAME 13  // win_trig,unused,frame_lo,frame_hi
 #define SP_HDMA  14  // hdma_len_lo,hdma_len_hi,hdma_src_lo,hdma_src_hi
-#define SP_HDMA2 15  // hdma_dst_lo,hdma_dst_hi,unused,unused
+#define SP_HDMA2 15  // hdma_dst_lo,hdma_dst_hi,cgb_cartridge,joyp
 // OAM: pixels 16..55, row 0  (40 sprites * 4 bytes = 40 RGBA pixels)
 #define OAM_X0   16
 // CGB BG palette RAM: pixels 56..71, row 0  (64 bytes = 16 RGBA pixels)
@@ -46,6 +46,7 @@ uint gDIV; // 16-bit internal timer counter (DIV register = gDIV>>8)
 uint gTIMA,gTMA,gTAC;
 uint gTOF,gTOFC;  // timer overflow pending, overflow cycle count
 uint gIF,gIE;
+uint gJoyp,gButtons;
 uint gRomBank,gRamBank,gRamEn;
 uint gLCDC,gSTAT,gLY,gLYC;
 uint gSCX,gSCY,gWX,gWY;
@@ -267,9 +268,27 @@ void wlog(uint addr,uint val){
 }
 void vwlog(uint phys_off,uint val){ wlog(VRAM_KEY_BASE+phys_off,val); }
 
+uint keyboardKey(highp sampler2D keyboard,uint code){
+    return texelFetch(keyboard,ivec2(int(code),0),0).r>0.5?1u:0u;
+}
+uint joypadButtons(highp sampler2D keyboard){
+    return keyboardKey(keyboard,39u)|(keyboardKey(keyboard,37u)<<1u)|
+        (keyboardKey(keyboard,38u)<<2u)|(keyboardKey(keyboard,40u)<<3u)|
+        (keyboardKey(keyboard,88u)<<4u)|(keyboardKey(keyboard,90u)<<5u)|
+        (keyboardKey(keyboard,16u)<<6u)|(keyboardKey(keyboard,13u)<<7u);
+}
+void updateJoypad(uint selection){
+    uint low=15u;
+    if((selection&0x10u)==0u) low&=~gButtons;
+    if((selection&0x20u)==0u) low&=~(gButtons>>4u);
+    uint next=0xC0u|(selection&0x30u)|(low&15u);
+    if((gJoyp&~next&15u)!=0u) gIF|=0x10u;
+    gJoyp=next;
+}
+
 // ── IO register read/write (uses global CPU state) ────────────────────────────
 uint readIO(uint addr){
-    if(addr==0xFF00u) return 0xCFu; // P1 joypad stub (no buttons)
+    if(addr==0xFF00u) return gJoyp;
     if(addr==0xFF01u) return 0xFFu; // SB serial
     if(addr==0xFF02u) return 0x7Eu; // SC
     if(addr==0xFF04u) return gDIV>>8u; // DIV
@@ -315,7 +334,8 @@ void palwlog(uint idx,uint val){
 }
 
 void writeIO(uint addr,uint val){
-    if(addr==0xFF04u){gDIV=0u;}         // DIV reset
+    if(addr==0xFF00u) updateJoypad(val);
+    else if(addr==0xFF04u){gDIV=0u;}    // DIV reset
     else if(addr==0xFF05u){
         gTOF=0u; gTOFC=0u; gTIMA=val;   // TIMA write (cancel overflow if pending)
     }

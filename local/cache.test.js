@@ -41,6 +41,7 @@ precision highp int;
 uniform highp sampler2D iChannel0;
 uniform highp sampler2D iChannel1;
 uniform highp sampler2D iChannel2;
+uniform highp sampler2D iChannel3;
 uniform int iFrame;
 uniform vec3 iResolution;
 out vec4 result;

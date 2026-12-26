@@ -11,11 +11,11 @@ function createMachine(programs, packed) {
   };
 }
 
-function renderMachine(machine, rom, frame) {
+function renderMachine(machine, rom, frame, keyboard) {
   const oldA = target(machine.a), oldB = target(machine.b), oldC = target(machine.c);
   const newA = target(machine.a, 1), newB = target(machine.b, 1), newC = target(machine.c, 1);
   draw(machine.programs.a, 513, 37, newA.framebuffer,
-    [rom, oldA.texture, oldB.texture], "A", frame);
+    [rom, oldA.texture, oldB.texture, keyboard], "A", frame);
   draw(machine.programs.b, 256, 16, newB.framebuffer,
     [newA.texture, oldB.texture], "B", frame);
   draw(machine.programs.c, 160, 144, newC.framebuffer,
@@ -91,7 +91,9 @@ async function snapshot(machine, context, validateCoverage = false) {
   for (let row = 0; row < 37; row += 1) {
     if (row === 34) continue;
     for (let index = row * 513 * 4; index < (row + 1) * 513 * 4; index += 1) {
-      state[output++] = byte(index);
+      // Older baselines left cartridge/JOYP metadata unused.
+      const value = byte(index);
+      state[output++] = index === 62 || index === 63 ? 0 : value;
     }
   }
   const result = { state, journal };
@@ -146,6 +148,7 @@ export async function runRegressionTests({
     throw new Error("Regression tests need ROMs and positive integer frame checkpoints");
   }
   const expectedPrograms = await loadPrograms("./baseline/");
+  const keyboard = makeTexturePair(256, 3);
   let actualPrograms = null;
   const results = [];
   try {
@@ -158,7 +161,7 @@ export async function runRegressionTests({
         expected = createMachine(expectedPrograms, baselinePacked);
         const snapshots = new Map();
         for (let frame = 0; frame < Math.max(...checkpoints); frame += 1) {
-          renderMachine(expected, rom.texture, frame);
+          renderMachine(expected, rom.texture, frame, target(keyboard).texture);
           await finishFrame(`${romName}, frame ${frame + 1}, baseline`);
           if (checkpoints.includes(frame + 1)) {
             snapshots.set(frame + 1, await snapshot(expected, `${romName}, frame ${frame + 1}, baseline`));
@@ -169,7 +172,7 @@ export async function runRegressionTests({
         actual = createMachine(actualPrograms, true);
         let checked = 0;
         for (let frame = 0; frame < Math.max(...checkpoints); frame += 1) {
-          renderMachine(actual, rom.texture, frame);
+          renderMachine(actual, rom.texture, frame, target(keyboard).texture);
           await finishFrame(`${romName}, frame ${frame + 1}, packed`);
           if (checkpoints.includes(frame + 1)) {
             compare(snapshots.get(frame + 1),
@@ -188,6 +191,7 @@ export async function runRegressionTests({
     }
     return results;
   } finally {
+    destroyTexturePair(keyboard);
     for (const programs of [expectedPrograms, actualPrograms]) {
       if (programs) for (const program of Object.values(programs)) gl.deleteProgram(program);
     }

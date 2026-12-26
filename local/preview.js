@@ -33,6 +33,39 @@ const BUFFER_SIZES = {
   b: [256, 16],
   c: [160, 144],
 };
+const keyboardData = new Uint8Array(256 * 3 * 4);
+const keyboardTexture = makeTexture(256, 3, keyboardData);
+const keyboardCodes = new Map([
+  ["ArrowRight", 39], ["ArrowLeft", 37], ["ArrowUp", 38], ["ArrowDown", 40],
+  ["KeyX", 88], ["KeyZ", 90], ["ShiftLeft", 16], ["ShiftRight", 16], ["Enter", 13],
+]);
+const pressedKeys = new Set();
+
+function uploadKeyboard() {
+  gl.bindTexture(gl.TEXTURE_2D, keyboardTexture);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 3, gl.RGBA, gl.UNSIGNED_BYTE, keyboardData);
+}
+
+function setKey(event, pressed) {
+  const key = keyboardCodes.get(event.code);
+  if (key === undefined) return;
+  if (pressed && event.target instanceof Element &&
+      event.target.closest("input,select,textarea")) return;
+  event.preventDefault();
+  if (pressed) pressedKeys.add(event.code);
+  else pressedKeys.delete(event.code);
+  keyboardData[key * 4] = Array.from(pressedKeys)
+    .some(code => keyboardCodes.get(code) === key) ? 255 : 0;
+  uploadKeyboard();
+}
+
+window.addEventListener("keydown", event => setKey(event, true));
+window.addEventListener("keyup", event => setKey(event, false));
+window.addEventListener("blur", () => {
+  pressedKeys.clear();
+  keyboardData.fill(0);
+  uploadKeyboard();
+});
 
 const vertexSource = `#version 300 es
 precision highp float;
@@ -267,7 +300,7 @@ function renderPasses() {
     romTexture,
     oldA.texture,
     oldB.texture,
-    fallback,
+    keyboardTexture,
   ], "A");
   buffers.a.current = (buffers.a.current + 1) & 1;
 
@@ -426,7 +459,7 @@ async function loadPrograms(baseURL = "./") {
   );
   gl.deleteShader(commonShader);
   return {
-    a: linkProgram(makeFragmentSource(common, a, [0, 1, 2]), "Buffer A"),
+    a: linkProgram(makeFragmentSource(common, a, [0, 1, 2, 3]), "Buffer A"),
     b: linkProgram(makeFragmentSource(common, b, [0, 1]), "Buffer B"),
     c: linkProgram(makeFragmentSource(common, c, [0, 1, 2]), "Buffer C"),
     image: linkProgram(makeFragmentSource(common, image, [0, 1, 2]), "Image"),
@@ -492,4 +525,4 @@ try {
   fail(error);
 }
 
-export { gl, loadPrograms, makeTexturePair, destroyTexturePair, draw, target, loadImageRom };
+export { gl, loadPrograms, makeTexturePair, destroyTexturePair, draw, target, loadImageRom, keyboardTexture };

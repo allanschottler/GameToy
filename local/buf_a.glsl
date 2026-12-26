@@ -3,6 +3,7 @@
 //   iChannel0 = ROM PNG (1024 pixels wide, four bytes per pixel)
 //   iChannel1 = Buffer A (self, previous frame)
 //   iChannel2 = Buffer B (VRAM, previous frame)
+//   iChannel3 = ShaderToy Keyboard
 // ============================================================
 
 // 15000 CPU cycles per emulation step. VBlank handlers may span multiple steps.
@@ -444,6 +445,7 @@ void loadState(){
         gDIV=0xABCCu;gTIMA=0u;gTMA=0u;gTAC=0xF8u;
         gTOF=0u;gTOFC=0u;
         gIF=0xE1u;gIE=0u;
+        gJoyp=0xCFu;
         gRomBank=1u;gRamBank=0u;gRamEn=0u;
         gLCDC=0x91u;gSTAT=0x85u;gLY=0u;gLYC=0u;
         gSCX=0u;gSCY=0u;gWX=0u;gWY=0u;
@@ -491,6 +493,7 @@ void loadState(){
     // Restore gHDMAdst as full 16-bit value from SP_HDMA2 (was truncated to 8 bits before)
     t=texelFetch(iChannel1,ivec2(SP_HDMA2,0),0);
     gHDMAdst=byt(t,0u)|(byt(t,1u)<<8u);
+    gJoyp=byt(t,3u);
     if(iFrame==0||gHDMAdst<0x8000u||gHDMAdst>0x9FFFu) gHDMAdst=0x8000u;
 }
 
@@ -527,6 +530,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     bool writeLogPixel=py==VWLOG_ROW&&(px<WLOG_PIXELS||px==MAX_WRITES);
     bool lineCapturePixel=(py==LINE_ROW0||py==LINE_ROW1)&&px<144;
     if(!statePixel&&!palettePixel&&!writeLogPixel&&!lineCapturePixel) return;
+    if(palettePixel&&(romRead(0x143u)&0x80u)==0u){
+        if(iFrame==0) fragColor=vec4(1.0,float(0x7Fu)/255.0,1.0,float(0x7Fu)/255.0);
+        return;
+    }
 
     // Init write logs
     gWCnt=0; gPWCnt=0;
@@ -535,6 +542,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 
     // Load CPU state
     loadState();
+    gButtons=joypadButtons(iChannel3);
+    updateJoypad(gJoyp);
 
     // Run CPU
     runCPU(CPU_CYCLES_PER_FRAME);
@@ -556,7 +565,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
         if(px==SP_DMA) {fragColor=pk4(gDMAact,gDMArem,gDMAcyc,gTOFC);return;}
         if(px==SP_FRAME){fragColor=pk4(gWinTrig,0u,gFLo,gFHi);return;}
         if(px==SP_HDMA){fragColor=pk4(gHDMAlen&255u,gHDMAlen>>8u,gHDMAsrc&255u,gHDMAsrc>>8u);return;}
-        if(px==SP_HDMA2){fragColor=pk4(gHDMAdst&255u,gHDMAdst>>8u,0u,0u);return;}
+        if(px==SP_HDMA2){
+            fragColor=pk4(gHDMAdst&255u,gHDMAdst>>8u,(romRead(0x143u)>>7u)&1u,gJoyp);
+            return;
+        }
 
         // BG palette pixels (56..71)
         if(px>=BGPAL_X0&&px<BGPAL_X0+16){
