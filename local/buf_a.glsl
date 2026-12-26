@@ -13,13 +13,20 @@
 uint wlogReadUncached(uint addr){
     uint pageBit=writePageBit(addr);
     if((gWrittenPages&pageBit)!=0u){
-        for(int i=gWCnt-1;i>=0;i--) if(gWAddr[i]==addr) return gWVal[i];
+        for(int i=gWCnt-1;i>=0;i--){
+            uint entry=gWLog[i];
+            if((entry&0x3FFFFu)==addr) return entry>>18u;
+        }
     }
     if(iFrame==0) return 0xFFFFu;
-    vec4 countPixel=texelFetch(iChannel1,ivec2(MAX_WRITES,VWLOG_ROW),0);
-    if((unpackWrite(countPixel.ba)&pageBit)==0u) return 0xFFFFu;
-    int count=int(countPixel.r*255.0+0.5)|(int(countPixel.g*255.0+0.5)<<8);
-    for(int i=count-1;i>=0;i--){
+    if(!gPreviousWritesLoaded){
+        vec4 countPixel=texelFetch(iChannel1,ivec2(MAX_WRITES,VWLOG_ROW),0);
+        gPreviousWrittenPages=unpackWrite(countPixel.ba);
+        gPreviousWriteCount=int(countPixel.r*255.0+0.5)|(int(countPixel.g*255.0+0.5)<<8);
+        gPreviousWritesLoaded=true;
+    }
+    if((gPreviousWrittenPages&pageBit)==0u) return 0xFFFFu;
+    for(int i=gPreviousWriteCount-1;i>=0;i--){
         uvec2 entry=readWrite(iChannel1,i);
         if(entry.x==addr) return entry.y;
     }
@@ -370,6 +377,7 @@ uint executeOp(uint op){
 void runCPU(int totalCyc){
     gReadCacheValid=0u;
     gWrittenPages=0u;
+    gPreviousWritesLoaded=false;
     for(int iter=0;iter<CPU_CYCLES_PER_FRAME*4&&totalCyc>0;iter++){
         // An instruction can write two bytes and advance OAM DMA by six.
         // End the slice before either can overflow the materialization journal.
@@ -532,7 +540,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     bool palettePixel=py==0&&
         ((px>=BGPAL_X0&&px<BGPAL_X0+16)||(px>=OBPAL_X0&&px<OBPAL_X0+16));
     bool writeLogPixel=py==VWLOG_ROW&&(px<WLOG_PIXELS||px==MAX_WRITES);
-    bool lineCapturePixel=(py==LINE_ROW0||py==LINE_ROW1)&&px<144;
+    bool lineCapturePixel=py==LINE_ROW0&&px<144;
     if(!statePixel&&!palettePixel&&!writeLogPixel&&!lineCapturePixel) return;
     if(palettePixel&&(romRead(0x143u)&0x80u)==0u){
         if(iFrame==0) fragColor=vec4(1.0,float(0x7Fu)/255.0,1.0,float(0x7Fu)/255.0);
@@ -541,7 +549,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 
     // Init write logs
     gWCnt=0; gPWCnt=0;
-    gCapLine=((py==LINE_ROW0||py==LINE_ROW1)&&px<144)?px:-1;
+    gCapLine=lineCapturePixel?px:-1;
     gCapValid=false;
 
     // Load CPU state
@@ -612,10 +620,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     }
 
     // Scanline registers: keep the previous capture for lines not drawn this frame
-    if(py==LINE_ROW0||py==LINE_ROW1){
+    if(lineCapturePixel){
         if(gCapValid){
-            fragColor=(py==LINE_ROW0)?pk4(gCapLCDC,gCapSCX,gCapSCY,gCapWX)
-                                     :pk4(gCapWY,gCapWin,1u,0u);
+            fragColor=packScanline(gCapLCDC,gCapSCX,gCapSCY,gCapWX,gCapWY,gCapWin);
         }
         return;
     }
@@ -634,7 +641,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
             int entries=min(2,gWCnt-first);
             for(int slot=0;slot<entries;slot++){
                 int index=first+slot;
-                vec2 pair=packWrite(gWAddr[index],gWVal[index]);
+                uint entry=gWLog[index];
+                vec2 pair=packWrite(entry&0x3FFFFu,entry>>18u);
                 fragColor[slot*2]=pair.x;
                 fragColor[slot*2+1]=pair.y;
             }

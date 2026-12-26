@@ -122,15 +122,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
     // Each row uses the registers captured while that scanline was drawn, so
     // mid-frame changes (LYC/STAT raster effects) render like the hardware.
     vec4 lineA = texelFetch(iChannel0, ivec2(py, LINE_ROW0), 0);
-    vec4 lineB = texelFetch(iChannel0, ivec2(py, LINE_ROW1), 0);
-    bool line_valid = byt(lineB, 2u) != 0u;
+    uint lineFirst = unpackWrite(lineA.rg);
+    uint lineSecond = unpackWrite(lineA.ba);
+    bool line_valid = (lineSecond & (1u << 24u)) != 0u;
 
     uint LCDC_NOW = stByte(5, 0u); // SP_LCDC pixel, byte 0
-    uint LCDC  = line_valid ? byt(lineA, 0u) : LCDC_NOW;
-    uint SCX   = line_valid ? byt(lineA, 1u) : stByte(6, 0u);
-    uint SCY   = line_valid ? byt(lineA, 2u) : stByte(6, 1u);
-    uint WX    = line_valid ? byt(lineA, 3u) : stByte(6, 2u);
-    uint WY    = line_valid ? byt(lineB, 0u) : stByte(6, 3u);
+    uint LCDC  = line_valid ? lineFirst & 255u : LCDC_NOW;
+    uint SCX   = line_valid ? (lineFirst >> 8u) & 255u : stByte(6, 0u);
+    uint SCY   = line_valid ? (lineFirst >> 16u) & 255u : stByte(6, 1u);
+    uint WX    = line_valid ? lineSecond & 255u : stByte(6, 2u);
+    uint WY    = line_valid ? (lineSecond >> 8u) & 255u : stByte(6, 3u);
     uint BGP   = stByte(7, 0u);
     uint OBP0  = stByte(7, 1u);
     uint OBP1  = stByte(7, 2u);
@@ -138,7 +139,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord){
 
     uint screen_py = uint(py);
     uint screen_px = uint(px);
-    uint WIN_LINE = line_valid ? byt(lineB, 1u) : screen_py - WY;
+    uint WIN_LINE = line_valid ? (lineSecond >> 16u) & 255u : screen_py - WY;
 
     // LCD off: dark screen with animated frame-counter dot to show emulator is running
     if((LCDC_NOW & 0x80u) == 0u){

@@ -33,8 +33,9 @@
 // Two encoded entries per float pixel, two components each.
 // Count remains at col MAX_WRITES.
 #define VWLOG_ROW 34
-// Per-scanline PPU registers captured while each visible line is drawn (x = LY 0..143)
-//   row 35: LCDC,SCX,SCY,WX   row 36: WY,window_line,valid,unused
+// Per-scanline registers (x = LY 0..143), packed into four half-exact floats:
+//   row 35: LCDC,SCX,SCY / WX,WY,window_line,valid
+// Row 36 is reserved for compatibility with the previous buffer dimensions.
 #define LINE_ROW0 35
 #define LINE_ROW1 36
 
@@ -69,11 +70,13 @@ uint gCapLCDC,gCapSCX,gCapSCY,gCapWX,gCapWY,gCapWin;
 #define MAX_WRITES 512
 #define WLOG_PIXELS ((MAX_WRITES+1)/2)
 int  gWCnt;
-uint gWAddr[MAX_WRITES];
-uint gWVal[MAX_WRITES];
+uint gWLog[MAX_WRITES];
 uint gReadCache[32];
 uint gReadCacheValid;
 uint gWrittenPages;
+bool gPreviousWritesLoaded=false;
+int gPreviousWriteCount;
+uint gPreviousWrittenPages;
 // VRAM writes use the main write log with key prefix 0x20000+physical_offset
 // (no separate arrays -- avoids allocating large per-pixel arrays in all passes)
 #define VRAM_KEY_BASE 0x20000u
@@ -99,6 +102,12 @@ uint unpackWrite(vec2 pair){
     if(pair.x==0.0) return 0u;
     uvec2 chunks=(floatBitsToUint(pair)-uvec2(0x3F800000u))>>13u;
     return chunks.x|(chunks.y<<13u);
+}
+vec4 packScanline(uint lcdc,uint scx,uint scy,uint wx,uint wy,uint win){
+    uint first=lcdc|(scx<<8u)|(scy<<16u);
+    uint second=wx|(wy<<8u)|(win<<16u)|(1u<<24u);
+    return vec4(packWrite(first&0x3FFFFu,first>>18u),
+                packWrite(second&0x3FFFFu,second>>18u));
 }
 uvec2 readWrite(highp sampler2D channel, int index){
     vec4 pixel=texelFetch(channel,ivec2(index>>1,VWLOG_ROW),0);
@@ -249,18 +258,19 @@ void cacheLogValue(uint addr,uint val){
     gReadCacheValid|=1u<<slot;
 }
 void wlog(uint addr,uint val){
-    if(gWCnt<MAX_WRITES){gWAddr[gWCnt]=addr;gWVal[gWCnt]=val;gWCnt++;}
+    uint entry=addr|(val<<18u);
+    if(gWCnt<MAX_WRITES){gWLog[gWCnt]=entry;gWCnt++;}
     // Priority slots (never dropped even when log is full):
     // Slot MAX-1: WRAM[0xCEEA] = VBlank sync flag (unblocks HALT at 0x0333)
     // Slot MAX-2: HRAM[0xFF9D] = VBlank frame counter (drives game state machine)
     //             written by handler first line: INC [0xFF9D] at 0x0183
     else if(addr==0x10EEAu){
-        gReadCacheValid&=~(1u<<readCacheSlot(gWAddr[MAX_WRITES-1]));
-        gWAddr[MAX_WRITES-1]=addr;gWVal[MAX_WRITES-1]=val;
+        gReadCacheValid&=~(1u<<readCacheSlot(gWLog[MAX_WRITES-1]&0x3FFFFu));
+        gWLog[MAX_WRITES-1]=entry;
     }
     else if(addr==0xFF9Du){
-        gReadCacheValid&=~(1u<<readCacheSlot(gWAddr[MAX_WRITES-2]));
-        gWAddr[MAX_WRITES-2]=addr;gWVal[MAX_WRITES-2]=val;
+        gReadCacheValid&=~(1u<<readCacheSlot(gWLog[MAX_WRITES-2]&0x3FFFFu));
+        gWLog[MAX_WRITES-2]=entry;
     }
     else return;
     gWrittenPages|=writePageBit(addr);
@@ -319,11 +329,6 @@ uint readIO(uint addr){
 }
 
 // CGB palette RAM access (uses iChannel1 = Buffer A prev frame in Buffer A pass)
-// We store palette writes in gWAddr with special pseudo-addresses:
-// BG palette byte i -> pseudo-addr 0xFF80+HRAM_SIZE+i? No, simpler:
-// We track BCPD/OCPD writes directly by writing to OAM-adjacent regions
-// For simplicity: cache palette in two uint arrays (128 bytes BG+OBJ palette)
-// These are read from iChannel1 palette pixels and updated by BCPD/OCPD writes.
 // We use a separate palette write log to handle within-frame palette updates.
 #define MAX_PALWRITES 128
 int  gPWCnt;

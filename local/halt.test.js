@@ -77,8 +77,9 @@ void main(){
     if(column==11)result=pk4(gD,gE,gH,gL);
     if(column==12)result=pk4(uint(gWCnt)&255u,uint(gWCnt)>>8u,gHDMAlen>>8u,gLCDC);
     if(column==13){
-        uint addr=gWCnt>0?gWAddr[gWCnt-1]:0u;
-        result=pk4(addr&255u,(addr>>8u)&255u,gWCnt>0?gWVal[gWCnt-1]:0u,addr>>16u);
+        uint entry=gWCnt>0?gWLog[gWCnt-1]:0u;
+        uint addr=entry&0x3FFFFu;
+        result=pk4(addr&255u,(addr>>8u)&255u,entry>>18u,addr>>16u);
     }
     if(column==14)result=pk4(gDMAsrc,gBCPS,gOCPS,gVBK);
     if(column==15)result=pk4(gSCX,gSCY,gWX,gWY);

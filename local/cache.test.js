@@ -78,8 +78,9 @@ void main(){
         }
     } else {
         for(int i=0;i<MAX_WRITES;i++){
-            gWAddr[i]=0x10000u+uint(i);gWVal[i]=uint(i)&255u;
-            gWrittenPages|=writePageBit(gWAddr[i]);
+            uint addr=0x10000u+uint(i);
+            gWLog[i]=addr|((uint(i)&255u)<<18u);
+            gWrittenPages|=writePageBit(addr);
         }
         gWCnt=MAX_WRITES;
         if(test==2){
@@ -93,8 +94,8 @@ void main(){
             wlog(0x10001u,88u);wlog(0x1ABC0u,99u);
             ok=ok&&check(0x10001u,1u)&&check(0x1ABC0u,0xFFFFu)&&gWCnt==MAX_WRITES;
         } else {
-            gWAddr[0]=0x1C005u;gWVal[0]=1u;
-            gWAddr[MAX_WRITES-1]=0x1C005u;gWVal[MAX_WRITES-1]=2u;
+            gWLog[0]=0x1C005u|(1u<<18u);
+            gWLog[MAX_WRITES-1]=0x1C005u|(2u<<18u);
             gWrittenPages|=writePageBit(0x1C005u);
             ok=check(0x1C005u,2u);
             wlog(0x10EEAu,77u);

@@ -33,7 +33,7 @@ void main(){
     gCapLine=-1;gCapValid=false;gPWCnt=0;
     gDMAact=0u;gDMAcyc=0u;gDMArem=160u;gDMAsrc=2u;
     gWCnt=test==0?512:test==1||test==4?504:test==2?500:0;
-    for(int i=0;i<gWCnt;i++){gWAddr[i]=0x10000u;gWVal[i]=0u;}
+    for(int i=0;i<gWCnt;i++)gWLog[i]=0x10000u;
     if(test==0)gPC=0x0100u;
     if(test==1){gPC=0x0100u;gDMAact=1u;}
     if(test==2||test==3){
@@ -48,18 +48,18 @@ void main(){
     if(test==0)ok=gWCnt==512&&gPC==0x0100u&&gSP==0xD000u&&gDIV==0u;
     if(test==1){
         ok=gWCnt==512&&gPC==0x0108u&&gSP==0xCFFEu&&gDIV==24u&&gDMArem==154u;
-        ok=ok&&gWAddr[504]==0x10FFEu&&gWVal[504]==3u&&gWAddr[505]==0x10FFFu&&gWVal[505]==1u;
-        for(int i=506;i<512;i++)ok=ok&&gWAddr[i]==0xFE00u+uint(i-506)&&gWVal[i]==42u;
+        ok=ok&&gWLog[504]==(0x10FFEu|(3u<<18u))&&gWLog[505]==(0x10FFFu|(1u<<18u));
+        for(int i=506;i<512;i++)ok=ok&&gWLog[i]==((0xFE00u+uint(i-506))|(42u<<18u));
     }
     if(test==2){
         ok=gWCnt==512&&gPC==0x0111u&&gDIV==4u&&gHDMAlen==5u&&gDMArem==159u;
-        for(int i=500;i<511;i++)ok=ok&&gWAddr[i]==0x20000u+uint(i-500)&&gWVal[i]==42u;
-        ok=ok&&gWAddr[511]==0xFE00u&&gWVal[511]==42u&&gHDMAsrc==0x020Bu&&gHDMAdst==0x800Bu;
+        for(int i=500;i<511;i++)ok=ok&&gWLog[i]==((0x20000u+uint(i-500))|(42u<<18u));
+        ok=ok&&gWLog[511]==(0xFE00u|(42u<<18u))&&gHDMAsrc==0x020Bu&&gHDMAdst==0x800Bu;
     }
     if(test==3){
         ok=gWCnt==6&&gPC==0x0111u&&gDIV==4u&&gHDMAlen==0u&&gDMArem==158u;
-        for(int i=0;i<5;i++)ok=ok&&gWAddr[i]==0x2000Bu+uint(i)&&gWVal[i]==42u;
-        ok=ok&&gWAddr[5]==0xFE01u&&gWVal[5]==42u&&gHDMAsrc==0x0210u&&gHDMAdst==0x8010u;
+        for(int i=0;i<5;i++)ok=ok&&gWLog[i]==((0x2000Bu+uint(i))|(42u<<18u));
+        ok=ok&&gWLog[5]==(0xFE01u|(42u<<18u))&&gHDMAsrc==0x0210u&&gHDMAdst==0x8010u;
     }
     if(test==4)ok=gWCnt==511&&gPC==0x40u&&gSP==0xCFFEu&&gDIV==20u&&gDMArem==155u;
     if(test==5)ok=gWCnt==0&&gPC==0x011Au&&gDIV==40u;

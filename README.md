@@ -95,25 +95,35 @@ every memory pixel.
 Monochrome cartridges use their BGP/OBP palettes, ignore CGB tile/bank
 attributes, and use DMG sprite X priority. The cartridge header selects the
 graphics mode; there are no game-specific checks. DMG cartridges also skip CPU
-execution in the 32 unused CGB palette pixels, reducing CPU fan-out to **561**.
+execution in the 32 unused CGB palette pixels, reducing CPU fan-out to **417**.
 The two formerly unused bytes in state pixel 15 store cartridge mode and JOYP.
 Joypad reads honor row selection, and falling input edges request the joypad
 interrupt. Input is sampled from ShaderToy's Keyboard texture once per step;
 the local preview supplies the same key layout and releases keys on blur.
 
 The log packs two entries per RGBA float pixel, reducing CPU-running pixels
-from 849 to **593** per step without reducing the 512-entry capacity or changing
+from 849 to 593 per step without reducing the 512-entry capacity or changing
 write order. Each entry uses two half-precision-exact, finite floats to preserve
 its 18-bit physical-memory key and byte value even with low-precision samplers.
 The local preview requires `EXT_color_buffer_float` and stores Buffer A as
 RGBA32F; byte-oriented buffers remain RGBA8. Shared sampling helpers take explicit
 samplers, so Common still compiles without channel uniforms.
 
+Scanline captures pack six register bytes and a validity bit into one pixel,
+using the same half-precision-exact encoding. Removing the second CPU-running
+capture row reduces fan-out further to **449** pixels per CGB step (417 for DMG).
+Buffer C decodes those registers without changing their sampling time.
+Row 36 remains reserved; Buffer A's dimensions are unchanged.
+
 CPU reads memoize journal lookups in a 32-entry direct-mapped cache, including
 misses. Accepted writes update it; priority-slot replacement invalidates the
 displaced key. The cache resets for every CPU slice and does not change write
 order, overflow policy, or the cycle budget. This avoids repeated journal scans
 for code executing from RAM as well as ordinary memory reads.
+The fragment-private journal stores each address/value pair in one 26-bit
+integer instead of two arrays. CPU reads also load the immutable previous
+journal's count and page mask only once per slice, on the first lookup that
+needs them; write ordering and the serialized texture format are unchanged.
 
 CPU slices now stop at instruction boundaries before the journal can overflow.
 The next step materializes those writes and resumes execution; timers and the
@@ -172,6 +182,9 @@ instruction-timing ROM PNGs in `local/` and
 `local/test_roms/`; ROMs are not distributed with this repository.
 For a baseline that already uses packed journals, such as `833be5b`, start the
 server with that revision and pass `{baselinePacked: true}`.
+For baselines with single-row packed scanline captures, also pass
+`{baselinePackedLines: true}`. The regression harness decodes both layouts into
+the same six register bytes and validity byte before comparing them.
 The comparison excludes the two new cartridge/JOYP metadata bytes; input and
 DMG rendering have separate focused checks.
 Older baselines that dropped writes can differ in both state and execution

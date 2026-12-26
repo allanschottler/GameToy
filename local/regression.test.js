@@ -2,9 +2,9 @@ import {
   gl, loadPrograms, makeTexturePair, destroyTexturePair, draw, target, loadImageRom,
 } from "./preview.js";
 
-function createMachine(programs, packed) {
+function createMachine(programs, packed, packedLines = false) {
   return {
-    programs, packed,
+    programs, packed, packedLines,
     a: makeTexturePair(513, 37, packed ? gl.RGBA32F : gl.RGBA8),
     b: makeTexturePair(256, 16),
     c: makeTexturePair(160, 144),
@@ -59,6 +59,9 @@ async function snapshot(machine, context, validateCoverage = false) {
   if (count > 512) throw new Error(`Invalid journal count: ${count}`);
   const journal = new Uint32Array(count * 2);
   const bits = machine.packed ? new Uint32Array(raw.buffer) : null;
+  const unpack = offset => raw[offset] === 0 ? 0 :
+    ((bits[offset] - 0x3F800000) >>> 13) |
+    (((bits[offset + 1] - 0x3F800000) >>> 13) << 13);
   for (let index = 0; index < count; index += 1) {
     if (machine.packed) {
       const offset = (34 * 513 + (index >> 1)) * 4 + (index & 1) * 2;
@@ -92,7 +95,18 @@ async function snapshot(machine, context, validateCoverage = false) {
     if (row === 34) continue;
     for (let index = row * 513 * 4; index < (row + 1) * 513 * 4; index += 1) {
       // Older baselines left cartridge/JOYP metadata unused.
-      const value = byte(index);
+      let value;
+      const column = Math.floor(index / 4) % 513;
+      if (machine.packedLines && (row === 35 || row === 36) && column < 144) {
+        const offset = (35 * 513 + column) * 4;
+        const first = unpack(offset), second = unpack(offset + 2);
+        const channel = index % 4;
+        value = row === 35
+          ? channel < 3 ? (first >>> (channel * 8)) & 255 : second & 255
+          : channel < 3 ? (second >>> ((channel + 1) * 8)) & 255 : 0;
+      } else {
+        value = byte(index);
+      }
       state[output++] = index === 62 || index === 63 ? 0 : value;
     }
   }
@@ -139,6 +153,7 @@ export async function runRegressionTests({
   ],
   checkpoints = [1, 2, 3, 5, 10, 20, 50, 100, 200],
   baselinePacked = false,
+  baselinePackedLines = false,
 } = {}) {
   if (document.querySelector("#pause").textContent !== "Run") {
     throw new Error("Pause the preview before running regression tests");
@@ -158,7 +173,7 @@ export async function runRegressionTests({
       let expected = null, actual = null;
       try {
         if (rom.width !== 1024) throw new Error(`Invalid regression ROM width: ${rom.width}`);
-        expected = createMachine(expectedPrograms, baselinePacked);
+        expected = createMachine(expectedPrograms, baselinePacked, baselinePackedLines);
         const snapshots = new Map();
         for (let frame = 0; frame < Math.max(...checkpoints); frame += 1) {
           renderMachine(expected, rom.texture, frame, target(keyboard).texture);
@@ -169,7 +184,7 @@ export async function runRegressionTests({
         }
         for (const name of ["a", "b", "c"]) destroyTexturePair(expected[name]);
         expected = null;
-        actual = createMachine(actualPrograms, true);
+        actual = createMachine(actualPrograms, true, true);
         let checked = 0;
         for (let frame = 0; frame < Math.max(...checkpoints); frame += 1) {
           renderMachine(actual, rom.texture, frame, target(keyboard).texture);
